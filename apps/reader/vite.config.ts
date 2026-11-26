@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig } from "vite-plus";
 
 // Like the playground, the reader mounts the desktop app's editor straight
 // from its source tree, so `@` points at the desktop `src` directory as it
@@ -13,4 +13,13 @@ export default defineConfig({
     },
   },
   server: { port: 1431, strictPort: true },
+  build: {
+    // One page loading the whole editor (Mermaid, KaTeX, languages) from a
+    // local server; chunk size doesn't matter here.
+    chunkSizeWarningLimit: 4096,
+  },
+  test: {
+    environment: "node",
+    include: ["tests/**/*.test.ts"],
+  },
 });

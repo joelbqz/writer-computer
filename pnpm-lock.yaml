@@ -346,6 +346,9 @@ importers:
 
   apps/reader:
     dependencies:
+      '@codemirror/search':
+        specifier: 'catalog:'
+        version: 6.7.0
       '@codemirror/state':
         specifier: 'catalog:'
         version: 6.7.5

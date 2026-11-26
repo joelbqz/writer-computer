@@ -49,6 +49,7 @@ All docs except CLAUDE.md, AGENTS.md, TODOS.md, and CHANGELOG.md live in `./docs
 - [docs/website-deploy.md](./docs/website-deploy.md) — how to deploy the marketing website to Cloudflare Workers, plus its search/AI-crawler surface (JSON-LD, `robots.txt`, `sitemap.xml`, `llms.txt`) and the `/docs/` pages (comparisons under `/docs/compare/`) built from markdown
 - [docs/website-analytics.md](./docs/website-analytics.md) — the marketing website's PostHog events, the two build-time env vars, and the rule that a missing key makes the site inert
 - [apps/playground/README.md](./apps/playground/README.md) — browser playground that mounts the editor core with the app theme next to a live markdown source view; use it to reproduce, QA and record editor behaviour without building the Tauri app
+- [apps/reader/README.md](./apps/reader/README.md) — experimental `reader-computer` CLI: the desktop editor rendered read-only in headless Chrome and shown inside a kitty-graphics terminal
 
 **Cross-cutting**
 
