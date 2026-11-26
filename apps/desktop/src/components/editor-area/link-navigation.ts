@@ -70,7 +70,7 @@ export function linkHrefAtPos(view: EditorView, pos: number): string | null {
 
 /** Resolve the link href under a mouse event, or null if it isn't a link.
  *  Shared by the mousedown (claim the press) and click (navigate) handlers. */
-function linkHrefAt(event: MouseEvent, view: EditorView): string | null {
+export function linkHrefAt(event: MouseEvent, view: EditorView): string | null {
   const target = event.target;
   if (!(target instanceof Element)) return null;
 

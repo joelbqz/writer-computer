@@ -1,0 +1,104 @@
+/* Layout tokens the editor theme reads. Colors and fonts are pushed onto
+   :root at startup by the desktop's `applyTheme` / `applyCssVarBindings`
+   from the settings-schema defaults; the values here mirror the derived
+   tokens in apps/desktop/src/App.css (the rest of that file is app chrome). */
+:root {
+  --text-primary: var(--fg-base);
+  --text-secondary: color-mix(in srgb, var(--fg-base) 80%, transparent);
+  --text-muted: color-mix(in srgb, var(--fg-base) 54%, transparent);
+  --item-hover-bg: color-mix(in srgb, var(--fg-base) calc(var(--contrast) * 16%), transparent);
+  --item-active-bg: color-mix(in srgb, var(--fg-base) calc(var(--contrast) * 26%), transparent);
+  --code-bg: color-mix(in srgb, var(--fg-base) calc(var(--contrast) * 16%), transparent);
+  --blockquote-border: color-mix(in srgb, var(--fg-base) calc(var(--contrast) * 58%), transparent);
+  --link-color: var(--accent);
+  --editor-selection-bg: color-mix(in srgb, var(--accent) 30%, transparent);
+  --border-color: color-mix(in srgb, var(--fg-base) calc(var(--contrast) * 24%), transparent);
+  --line-subtle: color-mix(in srgb, var(--fg-base) calc(var(--contrast) * 24%), transparent);
+  --surface-primary: var(--bg-base);
+  --surface-card: color-mix(in srgb, var(--fg-base) calc(var(--contrast) * 16%), transparent);
+  --surface-subtle: color-mix(in srgb, var(--fg-base) calc(var(--contrast) * 18%), transparent);
+  --kbd-bg: color-mix(in srgb, var(--fg-base) calc(var(--contrast) * 16%), transparent);
+  /* The app's window is translucent over OS vibrancy; a terminal frame has
+     nothing behind it, so the page is painted opaque with --bg-base. */
+  --bg: var(--bg-base);
+
+  --writer-editor-max-width: 734px;
+  --writer-editor-padding: clamp(3rem, 12vh, 9rem);
+  --writer-editor-top-padding: var(--writer-editor-padding);
+  --writer-editor-side-padding: min(var(--writer-editor-padding), clamp(1.5rem, 8vw, 9rem));
+  --writer-editor-outer-width: calc(
+    var(--writer-editor-max-width) + var(--writer-editor-side-padding) +
+      var(--writer-editor-side-padding)
+  );
+  --writer-editor-font-family: var(--editor-font);
+  --writer-editor-base-font-size: 16px;
+  --writer-editor-zoom: 100;
+  --writer-editor-font-size: calc(
+    var(--writer-editor-base-font-size) * var(--writer-editor-zoom) / 100
+  );
+  --writer-editor-line-height: 1.875;
+  --writer-editor-letter-spacing: 0em;
+
+  font-family: var(--ui-font);
+  line-height: 1.5;
+  color: var(--text-secondary);
+}
+
+[data-theme="light"] {
+  --surface-card: transparent;
+}
+
+html,
+body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg-base);
+}
+
+#scroller {
+  height: 100%;
+  overflow-y: auto;
+  outline: none;
+  scrollbar-width: none;
+}
+
+#editor {
+  padding-top: var(--writer-editor-top-padding);
+}
+
+.reader-notice,
+.reader-search {
+  position: fixed;
+  bottom: 12px;
+  padding: 6px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font: 13px/1.4 var(--ui-font);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.12);
+}
+
+.reader-notice {
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 80vw;
+}
+
+.reader-search {
+  right: 16px;
+  display: flex;
+  gap: 16px;
+  min-width: 200px;
+  font-family: var(--mono-font);
+}
+
+.reader-search span {
+  margin-left: auto;
+  color: var(--text-muted);
+}
+
+[hidden] {
+  display: none !important;
+}

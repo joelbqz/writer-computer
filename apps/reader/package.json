@@ -1,0 +1,25 @@
+{
+  "name": "reader",
+  "version": "0.0.0",
+  "private": true,
+  "bin": {
+    "reader-computer": "./bin/reader-computer.js"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "vp dev",
+    "build": "vp build",
+    "start": "node ./bin/reader-computer.js"
+  },
+  "dependencies": {
+    "@codemirror/state": "catalog:",
+    "@codemirror/view": "catalog:"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "@types/react": "^19.1.8",
+    "@types/react-dom": "^19.1.6",
+    "typescript": "~5.8.3",
+    "vite": "^7.0.4"
+  }
+}
