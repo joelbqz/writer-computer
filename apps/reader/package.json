@@ -12,6 +12,7 @@
     "start": "node ./bin/reader-computer.js"
   },
   "dependencies": {
+    "@codemirror/search": "catalog:",
     "@codemirror/state": "catalog:",
     "@codemirror/view": "catalog:"
   },

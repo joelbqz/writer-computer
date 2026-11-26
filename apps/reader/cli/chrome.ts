@@ -147,7 +147,10 @@ export interface ChromeHandle {
   kill(): void;
 }
 
-export async function launchChrome(): Promise<ChromeHandle> {
+/** `deviceScaleFactor` is fixed at launch: screencast frames are captured at
+ *  the browser's own scale factor and ignore `Emulation` overrides, so a
+ *  Retina terminal needs Chrome started at 2x to get 2x frames. */
+export async function launchChrome(options: { deviceScaleFactor: number }): Promise<ChromeHandle> {
   const binary = findChrome();
   const profile = mkdtempSync(join(tmpdir(), "reader-computer-chrome-"));
   const child = spawn(
@@ -172,6 +175,7 @@ export async function launchChrome(): Promise<ChromeHandle> {
       "--hide-scrollbars",
       "--mute-audio",
       "--force-color-profile=srgb",
+      `--force-device-scale-factor=${options.deviceScaleFactor}`,
       "about:blank",
     ],
     { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] },

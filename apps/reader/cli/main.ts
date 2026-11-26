@@ -5,6 +5,7 @@ import { spawn, spawnSync } from "node:child_process";
 import {
   appendFileSync,
   existsSync,
+  mkdirSync,
   readdirSync,
   readFileSync,
   statSync,
@@ -37,6 +38,7 @@ Options:
   --dump-frame FILE    Render the first frame to a PNG and exit (no terminal needed)
   --size WxH           Viewport in CSS pixels for --dump-frame (default 1000x1200)
   --log FILE           Append per-frame timings and page errors to FILE
+  --record DIR         Also save every frame as DIR/frame-NNNN.png (debugging)
   --stats              Print frame size / latency stats after exit
 
 Keys: q / Ctrl-C quit · t theme · / search, n / N next / previous, Esc close
@@ -52,6 +54,7 @@ interface Options {
   dumpFrame?: string;
   size: { width: number; height: number };
   log?: string;
+  record?: string;
   stats: boolean;
 }
 
@@ -120,6 +123,10 @@ function parseArgs(argv: string[]): Options {
       }
       case "--log":
         options.log = resolve(value(i++, arg));
+        break;
+      case "--record":
+        options.record = resolve(value(i++, arg));
+        mkdirSync(options.record, { recursive: true });
         break;
       case "--stats":
         options.stats = true;
@@ -312,7 +319,8 @@ async function dumpFrame(options: Options, doc: { path: string; workspaceRoot: s
     workspaceRoot: doc.workspaceRoot,
     cors: options.dev,
   });
-  const chrome = await launchChrome();
+  const deviceScaleFactor = options.scale ?? 2;
+  const chrome = await launchChrome({ deviceScaleFactor });
   try {
     const theme = options.theme ?? systemTheme();
     await openPage({
@@ -325,7 +333,7 @@ async function dumpFrame(options: Options, doc: { path: string; workspaceRoot: s
         fsBase: server.fsBase,
         workspaceRoot: doc.workspaceRoot,
       },
-      viewport: { ...options.size, deviceScaleFactor: options.scale ?? 2 },
+      viewport: { ...options.size, deviceScaleFactor },
       log,
       onMessage: (message) => log.write("host message", message),
     });
@@ -459,14 +467,13 @@ async function interactive(options: Options, doc: { path: string; workspaceRoot:
     exit(1, `reader-computer: ${(error as Error)?.stack ?? String(error)}`),
   );
 
-  // Start Chrome and the server while the terminal answers its queries.
-  const chromePromise = launchChrome();
+  // The server starts while the terminal answers its queries; Chrome waits
+  // for them, since its scale factor comes from the cell size.
   const serverPromise = startServer({
     appDir: APP_DIR,
     workspaceRoot: doc.workspaceRoot,
     cors: options.dev,
   });
-  chromePromise.then((c) => (chrome = c)).catch(() => {});
   serverPromise.then((s) => (server = s)).catch(() => {});
 
   terminal.enter();
@@ -501,6 +508,12 @@ async function interactive(options: Options, doc: { path: string; workspaceRoot:
         : "light"
       : systemTheme());
 
+  // Chrome's scale factor can't change after launch, so later geometry (a
+  // resize, a font zoom, a move to another display) keeps it; the terminal
+  // scales the frame to the cell grid if the display density changed.
+  const scale = geometry.viewport.deviceScaleFactor;
+  const chromePromise = launchChrome({ deviceScaleFactor: scale });
+  chromePromise.then((c) => (chrome = c)).catch(() => {});
   [chrome, server] = await Promise.all([chromePromise, serverPromise]);
   const { page } = chrome;
   chrome.cdp.on("__closed", () => exit(1, "reader-computer: Chrome exited unexpectedly"));
@@ -523,6 +536,18 @@ async function interactive(options: Options, doc: { path: string; workspaceRoot:
     void callReader(page, "load", { path, content, ...(anchor ? { anchor } : {}) });
   };
 
+  /** OSC 52 reaches the clipboard of the machine the terminal runs on (also
+   *  over SSH); a local macOS session also gets pbcopy, for terminals that
+   *  gate or ignore OSC 52. */
+  const copyToClipboard = (text: string) => {
+    terminal.write(`\x1b]52;c;${Buffer.from(text).toString("base64")}\x07`);
+    if (process.platform === "darwin" && !process.env.SSH_CONNECTION) {
+      const pbcopy = spawn("pbcopy", [], { stdio: ["pipe", "ignore", "ignore"] });
+      pbcopy.on("error", (error) => log.write("pbcopy failed", String(error)));
+      pbcopy.stdin.end(text);
+    }
+  };
+
   const onMessage = (message: HostMessage) => {
     log.write("host message", message);
     switch (message.type) {
@@ -539,6 +564,10 @@ async function interactive(options: Options, doc: { path: string; workspaceRoot:
       }
       case "notice":
         notice(message.text);
+        break;
+      case "selection":
+        copyToClipboard(message.text);
+        notice(`Copied ${message.text.length} characters`);
         break;
       case "ready":
         break;
@@ -563,7 +592,15 @@ async function interactive(options: Options, doc: { path: string; workspaceRoot:
   // ---- Frames ----
 
   // Set when input arrives; the next frame written closes the measurement.
+  // Input that changes nothing on screen produces no frame, so an open
+  // measurement expires instead of being closed by an unrelated later frame.
   let inputAt: number | null = null;
+  let inputExpiry: ReturnType<typeof setTimeout> | undefined;
+  const markInput = () => {
+    if (inputAt !== null) return;
+    inputAt = performance.now();
+    inputExpiry = setTimeout(() => (inputAt = null), 250);
+  };
 
   page.on("Page.screencastFrame", (params) => {
     const start = performance.now();
@@ -575,15 +612,22 @@ async function interactive(options: Options, doc: { path: string; workspaceRoot:
     frameStats.count++;
     frameStats.pngBytes.push(stats.pngBytes);
     frameStats.writeMs.push(end - start);
+    let latency = "";
     if (inputAt !== null) {
       latencies.push(end - inputAt);
+      latency = `latency=${(end - inputAt).toFixed(1)}ms`;
       inputAt = null;
+      clearTimeout(inputExpiry);
     }
     log.write(
       "frame",
       `png=${stats.pngBytes}B wire=${stats.wireBytes}B write=${(end - start).toFixed(1)}ms`,
-      latencies.length ? `latency=${latencies.at(-1)!.toFixed(1)}ms` : "",
+      latency,
     );
+    if (options.record) {
+      const name = `frame-${String(frameStats.count).padStart(4, "0")}.png`;
+      writeFileSync(join(options.record, name), Buffer.from(params.data as string, "base64"));
+    }
     // Acking after the write is the backpressure: Chrome sends the next
     // frame only once the terminal has this one.
     void page.send("Page.screencastFrameAck", { sessionId: params.sessionId }).catch(() => {});
@@ -598,20 +642,31 @@ async function interactive(options: Options, doc: { path: string; workspaceRoot:
     });
   await startScreencast();
 
+  const sameGeometry = (a: Geometry, b: Geometry) =>
+    a.cols === b.cols &&
+    a.rows === b.rows &&
+    a.cell.width === b.cell.width &&
+    a.cell.height === b.cell.height;
+  // A resize arrives as SIGWINCH and then, for font changes, a new cell size;
+  // both request a geometry. One loop applies them in order and always ends
+  // on the latest, so screencast stop/start pairs never interleave.
+  let wantedGeometry = geometry;
+  let applyingGeometry = false;
   const applyGeometry = async (next: Geometry) => {
-    if (
-      next.cols === geometry.cols &&
-      next.rows === geometry.rows &&
-      next.cell.width === geometry.cell.width &&
-      next.cell.height === geometry.cell.height
-    ) {
-      return;
+    wantedGeometry = next;
+    if (applyingGeometry) return;
+    applyingGeometry = true;
+    try {
+      while (!sameGeometry(wantedGeometry, geometry)) {
+        geometry = wantedGeometry;
+        log.write("geometry", geometry);
+        await page.send("Page.stopScreencast");
+        await setViewport(page, geometry.viewport);
+        await startScreencast();
+      }
+    } finally {
+      applyingGeometry = false;
     }
-    geometry = next;
-    log.write("geometry", geometry);
-    await page.send("Page.stopScreencast");
-    await setViewport(page, geometry.viewport);
-    await startScreencast();
   };
 
   let resizeTimer: ReturnType<typeof setTimeout> | undefined;
@@ -620,7 +675,7 @@ async function interactive(options: Options, doc: { path: string; workspaceRoot:
     resizeTimer = setTimeout(() => {
       const { cols, rows } = terminal.size;
       terminal.requestCellSize();
-      void applyGeometry(computeGeometry(cols, rows, geometry.cell, options.scale));
+      void applyGeometry(computeGeometry(cols, rows, geometry.cell, scale));
     }, 30);
   });
 
@@ -850,21 +905,16 @@ async function interactive(options: Options, doc: { path: string; workspaceRoot:
         if (event.type === "cell-size") {
           const { cols, rows } = terminal.size;
           void applyGeometry(
-            computeGeometry(
-              cols,
-              rows,
-              { width: event.width, height: event.height },
-              options.scale,
-            ),
+            computeGeometry(cols, rows, { width: event.width, height: event.height }, scale),
           );
         }
         continue;
       }
       if (event.kind === "key") {
-        inputAt ??= performance.now();
+        markInput();
         handleKey(event.key, event.mods);
       } else {
-        if (event.action !== "move") inputAt ??= performance.now();
+        if (event.action !== "move") markInput();
         handleMouse(event);
       }
     }

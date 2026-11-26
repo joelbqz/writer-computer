@@ -3,20 +3,19 @@ import { Compartment, EditorSelection, EditorState, Prec, type Extension } from 
 import { createEditorExtensions } from "@/components/editor-area/editor-extensions";
 import { findHeadingBySlug, linkHrefAt } from "@/components/editor-area/link-navigation";
 import { findOuterScroller, scrollPosToSafeTop } from "@/components/editor-area/editor-scroll";
-import {
-  applyEditorSearchQuery,
-  closeEditorSearch,
-  collectMatches,
-  findNextMatch,
-  findPreviousMatch,
-  openEditorSearch,
-  useEditorSearchStore,
-} from "@/components/editor-area/editor-search-store";
 import { resolveLinkTarget } from "@/lib/paths";
 import { SETTINGS_SCHEMA } from "@/lib/settings-schema";
 import { applyCssVarBindings, applyTheme } from "@/lib/theme";
 import "@/components/editor-area/prosemark-theme.css";
 import "./reader.css";
+import {
+  activeMatchFrom,
+  clearSearch,
+  readerSearch,
+  runSearch,
+  searchStatus,
+  stepSearch,
+} from "./reader-search";
 import type { HostMessage, ReaderApi, ReaderInit, ReaderTheme } from "./protocol";
 
 declare global {
@@ -101,14 +100,36 @@ async function followLink(view: EditorView, href: string) {
   }
 }
 
+/** Where the selection rests when nothing is selected; see `readerState`. */
+function parkedSelection(state: EditorState): EditorSelection {
+  return EditorSelection.single(state.doc.length);
+}
+
+// Block widgets that switch themselves into raw-markdown edit mode on press
+// (prosemark's `selectAllDecorationsOnSelectExtension`).
+const EDIT_ON_PRESS_WIDGETS =
+  ".cm-table-widget, .cm-math-widget, .cm-image, .cm-html-block-widget, .cm-horizontal-rule-container";
+
 // Claims link presses before the desktop's `linkNavigationExtension` (also
-// `Prec.highest`, but listed later), which would route them through Tauri.
-const readerLinks = Prec.highest(
+// `Prec.highest`, but listed later), which would route them through Tauri,
+// and keeps single presses on block widgets from entering edit mode.
+// Returning true stops CodeMirror's later handlers but not native behavior,
+// so `<summary>` and buttons inside HTML blocks keep working.
+const readerPointer = Prec.highest(
   EditorView.domEventHandlers({
     mousedown(event, view) {
-      if (linkHrefAt(event, view) === null) return false;
-      event.preventDefault();
-      return true;
+      if (linkHrefAt(event, view) !== null) {
+        event.preventDefault();
+        return true;
+      }
+      const target = event.target;
+      return (
+        event.button === 0 &&
+        event.detail === 1 &&
+        target instanceof Element &&
+        target.closest(EDIT_ON_PRESS_WIDGETS) !== null &&
+        target.closest("summary, button") === null
+      );
     },
     click(event, view) {
       const href = linkHrefAt(event, view);
@@ -123,7 +144,8 @@ const readerLinks = Prec.highest(
 );
 
 const extensions: Extension[] = [
-  readerLinks,
+  readerPointer,
+  readerSearch,
   ...createEditorExtensions(
     () => currentPath,
     () => false,
@@ -143,13 +165,50 @@ if (!scroller || !host) throw new Error("reader: #scroller / #editor missing");
 function readerState(content: string): EditorState {
   return EditorState.create({
     doc: content,
-    selection: EditorSelection.cursor(content.length),
+    selection: EditorSelection.single(content.length),
     extensions,
   });
 }
 
 const view = new EditorView({ parent: host, state: readerState(init.content) });
 window.__view = view;
+// Pointer policy. A single click in Writer places a caret (unfurling the
+// markdown under it) or range-selects a table / diagram into its edit mode;
+// a reader has neither, so a click that didn't drag parks the selection
+// again. Capture phase on `click`: it runs after CodeMirror's mousedown and
+// mouseup handling and before the next paint, so the unfurl never shows.
+// A drag or double/triple click keeps its selection, and the text goes to
+// the CLI, which copies it to the user's clipboard (the headless browser's
+// clipboard is out of their reach).
+let pressAt: { x: number; y: number } | null = null;
+window.addEventListener(
+  "mousedown",
+  (event) => {
+    pressAt = { x: event.clientX, y: event.clientY };
+  },
+  true,
+);
+function dragged(event: MouseEvent): boolean {
+  return pressAt !== null && Math.hypot(event.clientX - pressAt.x, event.clientY - pressAt.y) > 3;
+}
+window.addEventListener(
+  "click",
+  (event) => {
+    if (event.detail === 1 && !dragged(event)) {
+      view.dispatch({ selection: parkedSelection(view.state) });
+    }
+  },
+  true,
+);
+window.addEventListener("mouseup", (event) => {
+  if (!dragged(event) && event.detail < 2) return;
+  // After CodeMirror's own mouseup handling has applied the final selection.
+  setTimeout(() => {
+    const { from, to } = view.state.selection.main;
+    if (from !== to) send({ type: "selection", text: view.state.sliceDoc(from, to) });
+  });
+});
+
 // Keyboard scrolling (arrows, PgUp/PgDn, Space, Home/End) acts on the focused
 // scroll container; the non-editable editor never takes focus itself.
 scroller.focus();
@@ -174,16 +233,13 @@ searchEl.className = "reader-search";
 searchEl.hidden = true;
 document.body.append(searchEl);
 
+let searchOpen = false;
+
 function renderSearchBar() {
-  const { isOpen, query } = useEditorSearchStore.getState();
-  searchEl.hidden = !isOpen;
-  if (!isOpen) return;
-  const matches = collectMatches(view, query);
-  const count = matches
-    ? `${matches.activeIndex + 1}/${matches.ranges.length}`
-    : query
-      ? "no matches"
-      : "";
+  searchEl.hidden = !searchOpen;
+  if (!searchOpen) return;
+  const { query, index, total } = searchStatus(view);
+  const count = total ? `${index + 1}/${total}` : query ? "no matches" : "";
   searchEl.textContent = `/${query}`;
   const countEl = document.createElement("span");
   countEl.textContent = count;
@@ -201,7 +257,7 @@ function topVisiblePos(): number {
 window.__reader = {
   load({ path, content, anchor }) {
     currentPath = path;
-    closeEditorSearch();
+    searchOpen = false;
     renderSearchBar();
     view.setState(readerState(content));
     scroller.scrollTop = 0;
@@ -209,29 +265,21 @@ window.__reader = {
   },
   setTheme,
   search(query) {
-    if (!useEditorSearchStore.getState().isOpen) {
-      openEditorSearch(view);
-      const pos = topVisiblePos();
-      view.dispatch({ selection: EditorSelection.cursor(pos) });
-    }
-    applyEditorSearchQuery(view, query, "");
-    if (query) {
-      // Re-run from the start of the current match so extending the query
-      // keeps the same hit selected when it still matches.
-      const { from } = view.state.selection.main;
-      view.dispatch({ selection: EditorSelection.cursor(from) });
-      findNextMatch(view);
-    }
+    // A new search starts from the top of the screen; refining the query
+    // resumes from the active match so it stays put while it still matches.
+    const from = searchOpen ? (activeMatchFrom(view) ?? topVisiblePos()) : topVisiblePos();
+    searchOpen = true;
+    runSearch(view, query, from);
     renderSearchBar();
   },
   searchStep(direction) {
-    if (!useEditorSearchStore.getState().isOpen) return;
-    if (direction === 1) findNextMatch(view);
-    else findPreviousMatch(view);
+    if (!searchOpen) return;
+    stepSearch(view, direction);
     renderSearchBar();
   },
   closeSearch() {
-    closeEditorSearch();
+    searchOpen = false;
+    clearSearch(view);
     renderSearchBar();
   },
   notice: showNotice,

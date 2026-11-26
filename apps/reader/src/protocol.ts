@@ -22,14 +22,16 @@ export type HostMessage =
   | { type: "open-url"; url: string }
   | { type: "open-path"; path: string }
   | { type: "navigate"; path: string; anchor?: string }
-  | { type: "notice"; text: string };
+  | { type: "notice"; text: string }
+  /** The user finished a drag selection; the CLI copies it to the clipboard. */
+  | { type: "selection"; text: string };
 
 /** The API the page exposes on `window.__reader` for the CLI to call. */
 export interface ReaderApi {
   load(doc: { path: string; content: string; anchor?: string }): void;
   setTheme(theme: ReaderTheme): void;
-  /** Open (or update) the search bar with `query` and select the first match
-   *  at or after the current scroll position. Empty query closes it. */
+  /** Open (or update) the search bar with `query`, highlight its matches and
+   *  scroll to the first one at or after the top of the screen. */
   search(query: string): void;
   searchStep(direction: 1 | -1): void;
   closeSearch(): void;
