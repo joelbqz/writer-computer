@@ -26,10 +26,18 @@ export type HostMessage =
   /** The user finished a drag selection; the CLI copies it to the clipboard. */
   | { type: "selection"; text: string };
 
+/** A scroll request from the CLI; the page animates toward it. */
+export type ScrollAction =
+  | { kind: "pixels"; delta: number }
+  | { kind: "lines"; delta: number }
+  | { kind: "pages"; delta: number }
+  | { kind: "edge"; edge: "top" | "bottom" };
+
 /** The API the page exposes on `window.__reader` for the CLI to call. */
 export interface ReaderApi {
   load(doc: { path: string; content: string; anchor?: string }): void;
   setTheme(theme: ReaderTheme): void;
+  scroll(action: ScrollAction): void;
   /** Open (or update) the search bar with `query`, highlight its matches and
    *  scroll to the first one at or after the top of the screen. */
   search(query: string): void;

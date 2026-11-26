@@ -169,8 +169,8 @@ export async function launchChrome(options: { deviceScaleFactor: number }): Prom
       "--disable-renderer-backgrounding",
       "--disable-background-timer-throttling",
       "--disable-backgrounding-occluded-windows",
-      // Wheel and key scrolls land in one frame instead of an animation:
-      // each terminal frame costs a full PNG, so fewer, final frames win.
+      // The page animates scrolling itself (src/smooth-scroll.ts) on the main
+      // thread; Chrome's compositor animation would fight it.
       "--disable-smooth-scrolling",
       "--hide-scrollbars",
       "--mute-audio",

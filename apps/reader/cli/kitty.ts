@@ -14,6 +14,8 @@ const IDS = [0x52440001, 0x52440002] as const;
 export type Medium = "temp-file" | "direct";
 
 export interface PresentStats {
+  /** Image id of this frame; the terminal's `OK` reply carries it. */
+  id: number;
   /** PNG size in bytes. */
   pngBytes: number;
   /** Bytes written to the terminal for this frame. */
@@ -43,8 +45,9 @@ export class KittyPresenter {
     const id = IDS[this.slot]!;
     this.slot ^= 1;
     const pngBytes = Math.floor((pngBase64.length * 3) / 4);
-    // q=2 silences replies (they'd arrive on stdin); C=1 keeps the cursor put.
-    const control = `a=T,f=100,i=${id},q=2,C=1,c=${cols},r=${rows}`;
+    // No `q`: the terminal replies `OK` once it has decoded and placed the
+    // frame, which paces the next one. C=1 keeps the cursor put.
+    const control = `a=T,f=100,i=${id},C=1,c=${cols},r=${rows}`;
     let body: string;
     if (this.medium === "temp-file") {
       const path = `${this.tempPrefix}${this.seq++}.png`;
@@ -69,7 +72,7 @@ export class KittyPresenter {
     const data =
       `${ESC}[H` + body + (previous !== null ? `${ESC}_Ga=d,d=I,i=${previous},q=2${ESC}\\` : "");
     this.reapTempFiles();
-    return { data, stats: { pngBytes, wireBytes: data.length } };
+    return { data, stats: { id, pngBytes, wireBytes: data.length } };
   }
 
   /** The terminal deletes `t=t` files after reading them; forget those, and

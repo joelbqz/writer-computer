@@ -16,6 +16,7 @@ import {
   searchStatus,
   stepSearch,
 } from "./reader-search";
+import { createSmoothScroller } from "./smooth-scroll";
 import type { HostMessage, ReaderApi, ReaderInit, ReaderTheme } from "./protocol";
 
 declare global {
@@ -73,6 +74,7 @@ function scrollToAnchor(view: EditorView, anchor: string) {
     return;
   }
   const scroller = findOuterScroller(view.dom);
+  smoothScroll.stop();
   if (scroller) scrollPosToSafeTop(view, scroller, heading.pos, "auto");
 }
 
@@ -212,6 +214,7 @@ window.addEventListener("mouseup", (event) => {
 // Keyboard scrolling (arrows, PgUp/PgDn, Space, Home/End) acts on the focused
 // scroll container; the non-editable editor never takes focus itself.
 scroller.focus();
+const smoothScroll = createSmoothScroller(scroller);
 
 // ---- Notice + search bar: the reader's only chrome ---------------------------
 
@@ -259,12 +262,15 @@ window.__reader = {
     currentPath = path;
     searchOpen = false;
     renderSearchBar();
+    smoothScroll.stop();
     view.setState(readerState(content));
     scroller.scrollTop = 0;
     if (anchor) requestAnimationFrame(() => scrollToAnchor(view, anchor));
   },
   setTheme,
+  scroll: (action) => smoothScroll.scroll(action),
   search(query) {
+    smoothScroll.stop();
     // A new search starts from the top of the screen; refining the query
     // resumes from the active match so it stays put while it still matches.
     const from = searchOpen ? (activeMatchFrom(view) ?? topVisiblePos()) : topVisiblePos();
@@ -274,6 +280,7 @@ window.__reader = {
   },
   searchStep(direction) {
     if (!searchOpen) return;
+    smoothScroll.stop();
     stepSearch(view, direction);
     renderSearchBar();
   },

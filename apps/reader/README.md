@@ -60,8 +60,12 @@ terminal ⇄ CLI (Node) ⇄ headless Chrome ⇄ reader page (apps/reader/src)
 - **Frames**: `Page.startScreencast` sends a PNG whenever the page repaints.
   Each one is placed at the top-left of the alt screen, scaled to the cell
   grid (`c`/`r`), alternating two image ids so the next frame is placed
-  before the previous one is deleted (no flicker). The frame is acked after
-  the write, which is the backpressure. Transmission is `t=t` (a temp file the
+  before the previous one is deleted (no flicker). Frames are sent without
+  `q`, so the terminal replies `OK` once it has decoded and placed each one;
+  that reply is the pacing. One frame is in the terminal and at most one
+  waits unacknowledged (which holds Chrome's screencast), so a slow terminal
+  drops frames instead of falling behind (250 ms timeout if no reply comes).
+  Transmission is `t=t` (a temp file the
   terminal reads and deletes) when the terminal proves it can read our temp
   files, otherwise direct base64 in 4096-byte chunks.
 - **Size**: the viewport is the cell grid (`CSI 16 t` cell size × columns and
@@ -70,9 +74,13 @@ terminal ⇄ CLI (Node) ⇄ headless Chrome ⇄ reader page (apps/reader/src)
   `--force-device-scale-factor` because screencast frames ignore the
   `Emulation` scale factor. On `SIGWINCH` the viewport follows.
 - **Input**: raw mode, SGR mouse with pixel coordinates (1016) and any-motion
-  tracking, and the kitty keyboard protocol; replayed as CDP
-  `Input.dispatchMouseEvent` / `dispatchKeyEvent`. Consecutive wheel ticks
-  merge and mouse moves collapse while Chrome is busy.
+  tracking, and the kitty keyboard protocol. Vertical wheel ticks and the
+  scroll keys go to the page's smooth scroller (`src/smooth-scroll.ts`):
+  each moves a target and the page glides toward it every animation frame,
+  on the main thread so CodeMirror draws newly exposed lines in the same
+  frame. Clicks, drags and other keys replay as CDP `Input.dispatchMouseEvent`
+  / `dispatchKeyEvent`. Queued wheel ticks merge and mouse moves collapse
+  while Chrome is busy.
 - **Exit**: on `q`, signals, crashes or Chrome dying, the terminal is
   restored synchronously (images deleted, modes and keyboard protocol popped,
   alt screen left), then Chrome is killed and its profile removed.
@@ -102,11 +110,15 @@ for an editor and wrong for a reader, so:
   there, for editing the page without rebuilding.
 
 Measured locally on an M-series Mac, reading the repo README at Ghostty's
-full-window Retina size (124×51 cells, 1984×1734 px frames): PNG frames
-average ~375 KB (up to ~600 KB); wheel input to a complete frame at the
-terminal, timed from a fake terminal on the pty, p50 45 ms / p95 62 ms with
-temp files and p50 61 ms / p95 70 ms with direct base64. Writing a frame to
-the terminal takes under 1 ms with temp files.
+full-window Retina size (124×51 cells, 1984×1734 px frames), timed from a
+fake terminal on the pty that replies `OK` after a simulated decode time:
+
+- PNG frames average ~375 KB (up to ~600 KB); writing one to the terminal
+  takes under 1 ms with temp files.
+- One wheel tick to the first frame at the terminal: p50 ~45 ms.
+- A trackpad-like stream (a tick every 16 ms) scrolls at 60 fps with frame
+  intervals p50 16.7 ms / p95 18.5 ms when the terminal decodes in 8 ms, and
+  at ~34 fps (p95 30 ms) when it takes 25 ms.
 
 ## Limitations
 

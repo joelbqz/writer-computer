@@ -14,7 +14,7 @@ import {
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { performance } from "node:perf_hooks";
-import type { HostMessage, ReaderInit, ReaderTheme } from "../src/protocol.ts";
+import type { HostMessage, ReaderInit, ReaderTheme, ScrollAction } from "../src/protocol.ts";
 import { launchChrome, type ChromeHandle, type PageSession } from "./chrome.ts";
 import type { InputEvent, Modifiers } from "./input.ts";
 import { KittyPresenter, type Medium } from "./kitty.ts";
@@ -397,6 +397,22 @@ const KEY_CODES: Record<string, { code: string; vk: number }> = {
   End: { code: "End", vk: 35 },
 };
 
+/** Reader keys that scroll, as page scroll actions (animated by the page). */
+const SCROLL_KEYS: Record<string, ScrollAction> = {
+  ArrowDown: { kind: "lines", delta: 1 },
+  ArrowUp: { kind: "lines", delta: -1 },
+  j: { kind: "lines", delta: 1 },
+  k: { kind: "lines", delta: -1 },
+  PageDown: { kind: "pages", delta: 1 },
+  PageUp: { kind: "pages", delta: -1 },
+  " ": { kind: "pages", delta: 1 },
+  "shift+space": { kind: "pages", delta: -1 },
+  Home: { kind: "edge", edge: "top" },
+  g: { kind: "edge", edge: "top" },
+  End: { kind: "edge", edge: "bottom" },
+  G: { kind: "edge", edge: "bottom" },
+};
+
 function cdpModifiers(mods: Modifiers): number {
   return (mods.alt ? 1 : 0) | (mods.ctrl ? 2 : 0) | (mods.meta ? 4 : 0) | (mods.shift ? 8 : 0);
 }
@@ -407,6 +423,7 @@ const BUTTON_MASKS = [1, 4, 2, 0];
 type InputTask =
   | { kind: "wheel"; x: number; y: number; dx: number; dy: number; modifiers: number }
   | { kind: "move"; params: Record<string, unknown> }
+  | { kind: "scroll"; action: ScrollAction }
   | { kind: "run"; run: () => Promise<unknown> };
 
 function percentile(values: number[], p: number): number {
@@ -602,35 +619,82 @@ async function interactive(options: Options, doc: { path: string; workspaceRoot:
     inputExpiry = setTimeout(() => (inputAt = null), 250);
   };
 
-  page.on("Page.screencastFrame", (params) => {
+  // Frame pacing. The terminal confirms each frame (`OK`) once it has
+  // decoded and placed it. One frame is in the terminal and at most one
+  // waits here unacknowledged, which holds Chrome's screencast: Chrome renders
+  // the next frame while the terminal decodes this one, and a terminal slower
+  // than Chrome drops frames instead of falling behind.
+  const FRAME_TIMEOUT_MS = 250;
+  interface Frame {
+    data: string;
+    sessionId: number;
+  }
+  let inFlight: {
+    id: number;
+    sentAt: number;
+    inputAt: number | null;
+    timer: ReturnType<typeof setTimeout>;
+  } | null = null;
+  let waiting: Frame | null = null;
+  const ackFrame = (frame: Frame) =>
+    void page.send("Page.screencastFrameAck", { sessionId: frame.sessionId }).catch(() => {});
+
+  const present = (frame: Frame) => {
     const start = performance.now();
-    const { data, stats } = presenter!.frame(params.data as string, geometry.cols, geometry.rows);
-    // TTY writes are synchronous on macOS/Linux: when this returns, the
-    // terminal has the whole frame.
+    const { data, stats } = presenter!.frame(frame.data, geometry.cols, geometry.rows);
     terminal.write(data);
     const end = performance.now();
     frameStats.count++;
     frameStats.pngBytes.push(stats.pngBytes);
     frameStats.writeMs.push(end - start);
-    let latency = "";
+    const frameInputAt = inputAt;
     if (inputAt !== null) {
-      latencies.push(end - inputAt);
-      latency = `latency=${(end - inputAt).toFixed(1)}ms`;
       inputAt = null;
       clearTimeout(inputExpiry);
     }
+    inFlight = {
+      id: stats.id,
+      sentAt: end,
+      inputAt: frameInputAt,
+      timer: setTimeout(() => frameDone(stats.id, "timeout"), FRAME_TIMEOUT_MS),
+    };
     log.write(
       "frame",
       `png=${stats.pngBytes}B wire=${stats.wireBytes}B write=${(end - start).toFixed(1)}ms`,
-      latency,
     );
     if (options.record) {
       const name = `frame-${String(frameStats.count).padStart(4, "0")}.png`;
-      writeFileSync(join(options.record, name), Buffer.from(params.data as string, "base64"));
+      writeFileSync(join(options.record, name), Buffer.from(frame.data, "base64"));
     }
-    // Acking after the write is the backpressure: Chrome sends the next
-    // frame only once the terminal has this one.
-    void page.send("Page.screencastFrameAck", { sessionId: params.sessionId }).catch(() => {});
+    ackFrame(frame);
+  };
+
+  const frameDone = (id: number, reply: string) => {
+    if (inFlight?.id !== id) return;
+    clearTimeout(inFlight.timer);
+    const now = performance.now();
+    let latency = "";
+    if (reply === "OK" && inFlight.inputAt !== null) {
+      latencies.push(now - inFlight.inputAt);
+      latency = ` latency=${(now - inFlight.inputAt).toFixed(1)}ms`;
+    }
+    log.write(`frame ${reply} after ${(now - inFlight.sentAt).toFixed(1)}ms${latency}`);
+    inFlight = null;
+    if (waiting) {
+      const next = waiting;
+      waiting = null;
+      present(next);
+    }
+  };
+
+  page.on("Page.screencastFrame", (params) => {
+    const frame = { data: params.data as string, sessionId: params.sessionId as number };
+    if (!inFlight) return present(frame);
+    // Normally Chrome holds further frames until `waiting` is acked; a
+    // screencast restart (resize) can still deliver one, and only the newest
+    // is worth showing.
+    if (waiting) ackFrame(waiting);
+    waiting = frame;
   });
 
   const startScreencast = () =>
@@ -698,6 +762,8 @@ async function interactive(options: Options, doc: { path: string; workspaceRoot:
             deltaY: task.dy,
             modifiers: task.modifiers,
           });
+        } else if (task.kind === "scroll") {
+          await callReader(page, "scroll", task.action);
         } else if (task.kind === "move") {
           await page.send("Input.dispatchMouseEvent", task.params);
         } else {
@@ -719,6 +785,14 @@ async function interactive(options: Options, doc: { path: string; workspaceRoot:
       last.dy += task.dy;
       last.x = task.x;
       last.y = task.y;
+    } else if (
+      task.kind === "scroll" &&
+      last?.kind === "scroll" &&
+      task.action.kind === last.action.kind &&
+      "delta" in task.action &&
+      "delta" in last.action
+    ) {
+      last.action.delta += task.action.delta;
     } else if (task.kind === "move" && last?.kind === "move") {
       last.params = task.params;
     } else {
@@ -830,24 +904,24 @@ async function interactive(options: Options, doc: { path: string; workspaceRoot:
           return notice(`Couldn't reload: ${(error as Error).message}`);
         }
         return run(() => callReader(page, "load", current));
-      case "j":
-        return pressKey("ArrowDown", mods);
-      case "k":
-        return pressKey("ArrowUp", mods);
-      case "g":
-        return pressKey("Home", mods);
-      case "G":
-        return pressKey("End", mods);
-      case " ":
-        return pressKey(mods.shift ? "PageUp" : "PageDown", { ...mods, shift: false });
-      default:
-        pressKey(key, mods);
+      default: {
+        const action = SCROLL_KEYS[key === " " && mods.shift ? "shift+space" : key];
+        if (action) enqueue({ kind: "scroll", action: { ...action } });
+        else pressKey(key, mods);
+      }
     }
   };
 
   const handleMouse = (event: Extract<InputEvent, { kind: "mouse" }>) => {
     const { x, y } = toPage(event.x, event.y);
     const modifiers = cdpModifiers(event.mods);
+    if (event.action === "wheel" && (event.wheel === "up" || event.wheel === "down")) {
+      // Vertical wheel scrolls the document through the page's smooth
+      // scroller rather than as a raw wheel event that jumps a whole step.
+      const delta = event.wheel === "up" ? -options.wheelStep : options.wheelStep;
+      enqueue({ kind: "scroll", action: { kind: "pixels", delta } });
+      return;
+    }
     if (event.action === "wheel") {
       const step = options.wheelStep;
       enqueue({
@@ -902,7 +976,9 @@ async function interactive(options: Options, doc: { path: string; workspaceRoot:
   const handleEvents = (events: InputEvent[]) => {
     for (const event of events) {
       if (event.kind === "report") {
-        if (event.type === "cell-size") {
+        if (event.type === "kitty-graphics") {
+          frameDone(event.id, event.message);
+        } else if (event.type === "cell-size") {
           const { cols, rows } = terminal.size;
           void applyGeometry(
             computeGeometry(cols, rows, { width: event.width, height: event.height }, scale),
