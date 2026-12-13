@@ -25,7 +25,7 @@ Every entry point funnels through `open_target::classify()`:
 Input path
   ├─ is_dir?    → { workspace: canonicalize(path),   file: None }
   ├─ is_file?
-  │   └─ .md/.markdown (case-insensitive)?
+  │   └─ .md/.markdown/.mdx (case-insensitive, `markdown::is_markdown_path`)?
   │       → { workspace: canonicalize(parent), file: canonicalize(path) }
   └─ otherwise  → None (lenient) / Error (strict CLI)
 ```

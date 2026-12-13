@@ -1,4 +1,10 @@
-import { getFileStem, getParentDir, normalizePath } from "./paths";
+import {
+  MARKDOWN_EXTENSIONS,
+  getFileStem,
+  getParentDir,
+  normalizePath,
+  stripMarkdownExtension,
+} from "./paths";
 import type { SearchResult } from "@/types/fs";
 
 export type WikiLinkTarget = { kind: "internal"; path: string } | { kind: "unresolved" };
@@ -61,18 +67,11 @@ export function parseWikiLink(raw: string): ParsedWikiLink {
 
 /**
  * Normalize a raw wiki-link target string for resolution:
- * trim whitespace, normalize backslashes, strip .md/.markdown extension.
+ * trim whitespace, normalize backslashes, strip a markdown extension.
  */
 export function normalizeWikiTarget(raw: string): string {
-  let target = raw.trim().replace(/\\/g, "/");
-  target = target.replace(/^\/+/, "");
-  const lower = target.toLowerCase();
-  if (lower.endsWith(".md")) {
-    target = target.slice(0, -3);
-  } else if (lower.endsWith(".markdown")) {
-    target = target.slice(0, -9);
-  }
-  return target;
+  const target = raw.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+  return stripMarkdownExtension(target);
 }
 
 /**
@@ -98,7 +97,7 @@ export async function resolveWikiLink(
 
   if (target.includes("/")) {
     const basePath = normalizePath(`${workspaceRoot.replace(/\/$/, "")}/${target}`);
-    const candidatePaths = [`${basePath}.md`, `${basePath}.markdown`];
+    const candidatePaths = MARKDOWN_EXTENSIONS.map((ext) => `${basePath}.${ext}`);
     const existence = await Promise.all(candidatePaths.map((path) => fileExists(path)));
     const matchIndex = existence.findIndex(Boolean);
     if (matchIndex !== -1) {
@@ -200,12 +199,5 @@ export function canonicalWikiTarget(file: SearchResult, allFiles: SearchResult[]
 
   if (!hasDuplicate) return stem;
 
-  return stripMdExtension(file.relative_path);
-}
-
-function stripMdExtension(path: string): string {
-  const lower = path.toLowerCase();
-  if (lower.endsWith(".md")) return path.slice(0, -3);
-  if (lower.endsWith(".markdown")) return path.slice(0, -9);
-  return path;
+  return stripMarkdownExtension(file.relative_path);
 }
