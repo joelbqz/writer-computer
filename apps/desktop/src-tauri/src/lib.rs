@@ -344,7 +344,21 @@ fn install_app_menu(
 
     app.on_menu_event(|app, event| match event.id().0.as_str() {
         "updater.check" => updater::start_check(app.clone(), true),
-        "preferences.open" => emit_to_focused_window(app, "menu:open-preferences"),
+        "preferences.open" => {
+            // Cmd+, has to work with every window hidden (the last Cmd+W
+            // hides the main window), so bring the main window back to
+            // receive it.
+            let any_visible = app
+                .webview_windows()
+                .values()
+                .any(|w| w.is_visible().unwrap_or(false));
+            if !any_visible {
+                if let Some(main) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                    reveal_window(&main);
+                }
+            }
+            emit_to_focused_window(app, "menu:open-preferences")
+        }
         #[cfg(target_os = "macos")]
         "cli.toggle" => run_cli_toggle(app.clone()),
         _ => {}

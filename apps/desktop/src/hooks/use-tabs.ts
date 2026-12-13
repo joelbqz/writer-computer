@@ -21,6 +21,14 @@ export function useActiveTab() {
   return useEditorStore((s) => s.tabs.find((tab) => tab.id === s.activeTabId) ?? null);
 }
 
+/** The active tab's page kind, as a primitive so layout-level callers only
+ *  re-render when the kind changes, not on every tab history update. */
+export function useActiveTabKind() {
+  return useEditorStore(
+    (s) => s.tabs.find((tab) => tab.id === s.activeTabId)?.location.kind ?? null,
+  );
+}
+
 export function useActiveFilePath() {
   return useEditorStore((s) => s.activeFilePath);
 }

@@ -27,6 +27,7 @@ export function useKeyboardShortcuts() {
       const {
         tabs,
         activeTabId,
+        activeFilePath,
         setActiveTab,
         openNewTab,
         closeActiveTab,
@@ -49,10 +50,11 @@ export function useKeyboardShortcuts() {
         return;
       }
 
-      // Cmd+P / Cmd+Shift+P — unified search (files + commands)
+      // Cmd+P / Cmd+Shift+P — unified search (files + commands). A compact
+      // window has no index; its palette searches the global recents.
       if (mod && (e.key === "p" || e.key === "P")) {
         e.preventDefault();
-        if (e.shiftKey || root) openCommandPalette("search");
+        if (e.shiftKey || root || isCompactFileMode) openCommandPalette("search");
         return;
       }
 
@@ -62,7 +64,16 @@ export function useKeyboardShortcuts() {
       // window (see `attach_window_handlers`). Any other tab, including
       // Settings, closes like a file tab.
       if (mod && e.key === "w") {
-        if (isCompactFileMode) return;
+        if (isCompactFileMode) {
+          // A compact window holds one note; the only other page it shows is
+          // Settings, layered over the note. Cmd+W closes that page and
+          // leaves the note alone.
+          const activeTab = tabs.find((tab) => tab.id === activeTabId);
+          if (!activeTab || activeTab.location.kind === "file") return;
+          e.preventDefault();
+          closeActiveTab();
+          return;
+        }
         e.preventDefault();
         const onlyLauncherLeft = tabs.every((tab) => tab.location.kind === "launcher");
         if (onlyLauncherLeft && tabs.length <= 1) {
@@ -81,17 +92,18 @@ export function useKeyboardShortcuts() {
         return;
       }
 
-      // Cmd+N — create new note
+      // Cmd+N — create new note. In a compact window it goes next to the
+      // open note, so it needs one.
       if (mod && e.key === "n") {
         e.preventDefault();
-        if (root) openCommandPalette("create-file");
+        if (root || (isCompactFileMode && activeFilePath)) openCommandPalette("create-file");
         return;
       }
 
-      // Cmd+O — go to file
+      // Cmd+O — go to file (a compact window lists the global recents)
       if (mod && e.key === "o") {
         e.preventDefault();
-        if (root) openCommandPalette("search");
+        if (root || isCompactFileMode) openCommandPalette("search");
         return;
       }
 

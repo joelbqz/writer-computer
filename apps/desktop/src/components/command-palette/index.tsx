@@ -143,6 +143,18 @@ export function CommandPalette() {
       description: "Command",
       run: () => openCommandPalette("create-file"),
     },
+    isCompactFileMode &&
+      activeFilePath && {
+        id: "open-folder-as-workspace",
+        label: "Open Containing Folder as Workspace",
+        description: "Command",
+        run: () => {
+          // Compact windows stay pure: the folder opens in its own window,
+          // with this note as its first tab.
+          void tauri.openWorkspaceInNewWindow(getParentDir(activeFilePath), activeFilePath);
+          close();
+        },
+      },
     root &&
       activeFilePath && {
         id: "open-in-compact-window",
@@ -224,7 +236,7 @@ export function CommandPalette() {
         close();
       },
     },
-    !isCompactFileMode && {
+    {
       id: "open-settings",
       label: "Settings",
       description: settingsKind.description,

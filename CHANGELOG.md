@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-13
+
+- Preferences (⌘,) opens wherever you are. Before, it did nothing in a window opened on a single file and nothing visible before a folder was open ([#154](https://github.com/joelbqz/writer-computer/issues/154)). With no folder open, Preferences replaces the welcome screen until you press ⌘W. In a window on a single file, it covers the note until you press ⌘W or the back arrow. If every window is hidden, ⌘, brings the main window back first.
+- A window opened on a single file has more ways out. ⌘P and ⌘O open the command palette on your recent notes, ⌘N creates a note next to the one that's open, and the palette has **Open Containing Folder as Workspace**, which opens the note's folder in its own window with the sidebar and tabs. Before, only ⌘⇧P opened the palette there.
+
 ## 2026-10-28
 
 - The docs cover more of the app: [finding your way around a note](https://writer.computer/docs/navigate-a-note/) (the heading outline at the edge of a note, links to headings, find and replace, word counts), [tables, tasks and code](https://writer.computer/docs/tables-tasks-and-code/), [customizing the look](https://writer.computer/docs/customize-the-look/) and [the sidebar](https://writer.computer/docs/sidebar/). The keyboard shortcuts page no longer lists ⌘H, which isn't bound, and says that ⌘O is the same as ⌘P.
