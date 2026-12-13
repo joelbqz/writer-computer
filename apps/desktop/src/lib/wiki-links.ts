@@ -148,7 +148,7 @@ export function parseWikiImageEmbedTarget(raw: string): string | null {
  *   fall back to a case-insensitive basename search across the workspace
  *   (`findFileByName`) — Obsidian's default "shortest path" links reference
  *   attachments by bare filename wherever they live.
- * - Without a workspace (compact windows), only note-relative probing
+ * - Without a workspace (a note opened with no folder), only note-relative probing
  *   applies.
  */
 export async function resolveWikiImage(

@@ -1,11 +1,9 @@
 import { ok, strictEqual } from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-// Issue #154: Settings (and the other actions the sidebar and tab strip
-// carry) were out of reach in a window without a workspace, both on the
-// welcome screen and in a compact window opened on a single file. This spec
+// Issue #154: Settings was out of reach on the welcome screen (and in the
+// compact single-file window, since replaced by opening a note in its
+// folder; see open-file-in-folder.spec.js). This spec
 // needs a fresh e2e data dir so startup lands on the welcome screen:
 //   rm -rf "$HOME/Library/Application Support/com.writer-computer.e2e"
 //
@@ -87,14 +85,11 @@ async function welcomeShown() {
 }
 
 describe("settings and actions outside a workspace (#154)", () => {
-  let mainHandle;
-
   before(async () => {
     await browser.waitUntil(welcomeShown, {
       timeout: 15_000,
       timeoutMsg: "expected the welcome screen; wipe the e2e data dir first",
     });
-    mainHandle = await browser.getWindowHandle();
   });
 
   it("welcome screen: Cmd+, shows Settings and Cmd+W returns to the welcome screen", async () => {
@@ -114,74 +109,5 @@ describe("settings and actions outside a workspace (#154)", () => {
     await waitForSettings(true, "palette Settings did not show over the welcome screen");
     await pressMod("w");
     await waitForSettings(false, "Cmd+W did not close Settings");
-  });
-
-  describe("compact window", () => {
-    let notePath;
-
-    before(async () => {
-      const dir = mkdtempSync(join(tmpdir(), "writer-e2e-154-"));
-      notePath = join(dir, "standalone.md");
-      writeFileSync(notePath, "# Standalone note\n\nSome text.\n");
-      const before = await browser.getWindowHandles();
-      await invoke("open_file_in_standalone_window", { path: notePath });
-      await browser.waitUntil(
-        async () => (await browser.getWindowHandles()).length > before.length,
-        {
-          timeout: 10_000,
-          timeoutMsg: "no standalone window opened",
-        },
-      );
-      const handles = await browser.getWindowHandles();
-      await browser.switchToWindow(handles.find((h) => !before.includes(h)));
-      await $('button[aria-label="Open file navigator"]').waitForExist({ timeout: 10_000 });
-      await $(".cm-editor").waitForExist({ timeout: 10_000 });
-    });
-
-    after(async () => {
-      if (mainHandle) await browser.switchToWindow(mainHandle);
-    });
-
-    async function pickerTitle() {
-      return $('button[aria-label="Open file navigator"]').getText();
-    }
-
-    it("Cmd+, shows Settings over the note; Cmd+W goes back to the note", async () => {
-      await emitOpenPreferences();
-      await waitForSettings(true, "Settings did not show in the compact window");
-      strictEqual(await pickerTitle(), "Settings");
-      await screenshot("02-compact-preferences");
-
-      await pressMod("w");
-      await waitForSettings(false, "Cmd+W did not close Settings");
-      strictEqual(await pickerTitle(), "Standalone note");
-      ok(await $(".cm-editor").isDisplayed(), "the note should be back");
-    });
-
-    it("Back closes Settings", async () => {
-      await emitOpenPreferences();
-      await waitForSettings(true, "Settings did not show in the compact window");
-      const back = await $('button[aria-label="Back"]');
-      ok(await back.isEnabled(), "Back should be enabled while Settings is open");
-      await back.click();
-      await waitForSettings(false, "Back did not close Settings");
-      strictEqual(await pickerTitle(), "Standalone note");
-    });
-
-    it("Cmd+P opens the palette with Settings and Open Containing Folder", async () => {
-      await pressMod("p");
-      await $('[cmdk-item][data-value="open-settings"]').waitForExist({ timeout: 5_000 });
-      ok(await $('[cmdk-item][data-value="open-folder-as-workspace"]').isExisting());
-      await screenshot("03-compact-palette");
-      await browser.keys("Escape");
-    });
-
-    it("Cmd+N opens Create New File next to the note", async () => {
-      await pressMod("n");
-      const input = await $("[cmdk-input]");
-      await input.waitForExist({ timeout: 5_000 });
-      strictEqual(await input.getAttribute("placeholder"), "Create a new note...");
-      await browser.keys("Escape");
-    });
   });
 });

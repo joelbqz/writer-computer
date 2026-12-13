@@ -494,7 +494,7 @@ describe("resolveWikiImage", () => {
     expect(findFileByName).not.toHaveBeenCalled();
   });
 
-  test("resolves note-relative without a workspace (compact mode)", async () => {
+  test("resolves note-relative without a workspace", async () => {
     const fileExists = vi.fn(async (p: string) => p === "/anywhere/pic.png");
     const result = await resolveWikiImage("pic.png", null, "/anywhere/note.md", fileExists, noFind);
     expect(result).toBe("/anywhere/pic.png");

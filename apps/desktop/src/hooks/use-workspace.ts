@@ -1,18 +1,16 @@
 import { useCallback } from "react";
 import { useWorkspaceStore } from "@/stores/workspace-store";
-import { getWorkspaceChromeMode } from "@/lib/compact-mode";
 
 export function useWorkspace() {
   const root = useWorkspaceStore((s) => s.root);
-  const rawChromeMode = useWorkspaceStore((s) => s.chromeMode);
-  const chromeMode = getWorkspaceChromeMode(root, rawChromeMode);
+  const virtualFiles = useWorkspaceStore((s) => s.virtualFiles);
   const isIndexing = useWorkspaceStore((s) => s.isIndexing);
   const openWorkspace = useWorkspaceStore((s) => s.openWorkspace);
   const recentWorkspaces = useWorkspaceStore((s) => s.recentWorkspaces);
   const removeRecentWorkspace = useWorkspaceStore((s) => s.removeRecentWorkspace);
   return {
     root,
-    chromeMode,
+    virtualFiles,
     isIndexing,
     openWorkspace,
     recentWorkspaces,
@@ -20,18 +18,18 @@ export function useWorkspace() {
   };
 }
 
-export function useWorkspaceChromeMode() {
-  const root = useWorkspaceStore((s) => s.root);
-  const chromeMode = useWorkspaceStore((s) => s.chromeMode);
-  return getWorkspaceChromeMode(root, chromeMode);
-}
-
-export function useIsCompactFileMode() {
-  return useWorkspaceChromeMode() === "compact-file";
-}
-
 export function useIsStartupResolved() {
   return useWorkspaceStore((s) => s.isStartupResolved);
+}
+
+/** The files of this window's virtual workspace, or `null`. */
+export function useVirtualFiles() {
+  return useWorkspaceStore((s) => s.virtualFiles);
+}
+
+/** True when the window holds a folder or a virtual workspace. */
+export function useHasWorkspace() {
+  return useWorkspaceStore((s) => s.root !== null || s.virtualFiles !== null);
 }
 
 export function useWorkspaceRoot() {

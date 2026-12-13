@@ -1,6 +1,7 @@
 import { useRef } from "react";
 import { useCloseWorkspace, useWorkspace } from "@/hooks/use-workspace";
 import * as tauri from "@/lib/tauri";
+import { openFolder } from "@/hooks/use-open-drop";
 import {
   showNativeContextMenu,
   type MenuItemSpec,
@@ -12,16 +13,23 @@ function getFolderName(path: string): string {
 }
 
 export function WorkspaceSwitcher() {
-  const { root, recentWorkspaces, openWorkspace } = useWorkspace();
+  const { root, virtualFiles, recentWorkspaces } = useWorkspace();
   const closeWorkspace = useCloseWorkspace();
   const buttonRef = useRef<HTMLButtonElement>(null);
 
-  const workspaceName = root ? getFolderName(root) : "No Workspace";
+  const workspaceName = root
+    ? getFolderName(root)
+    : virtualFiles
+      ? virtualFiles.length === 1
+        ? "1 note"
+        : `${virtualFiles.length} notes`
+      : "No Workspace";
 
   async function handleOpenFolder() {
     const picked = await tauri.pickWorkspace();
     if (picked) {
-      await openWorkspace(picked);
+      // Never replaces a virtual workspace: the folder gets its own window.
+      await openFolder(picked);
     }
   }
 
@@ -35,7 +43,7 @@ export function WorkspaceSwitcher() {
         id: `switch:${path}`,
         text: getFolderName(path),
         action: () => {
-          void openWorkspace(path);
+          void openFolder(path);
         },
       });
     }

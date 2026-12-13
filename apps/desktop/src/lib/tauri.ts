@@ -140,17 +140,39 @@ export function removeRecentWorkspace(path: string): Promise<void> {
   return invoke("remove_recent_workspace", { path });
 }
 
-/** Open a markdown file in a standalone compact window (no workspace). If a
- *  standalone window already hosts the file, it is focused instead. */
-export function openFileInStandaloneWindow(path: string): Promise<void> {
-  return invoke("open_file_in_standalone_window", { path });
+/** Open files picked in the app (welcome screen, palette recents) with the
+ *  same rules as a Finder open: a tab in the folder window that holds the
+ *  file, else this window's (or the most recent) virtual workspace. The
+ *  result arrives through the pending-open queue. */
+export function openFiles(paths: string[]): Promise<void> {
+  return invoke("open_files", { paths });
 }
 
-/** Point this window's watcher at a single standalone file (parent-dir,
- *  non-recursive). Call whenever the standalone compact window switches
- *  files. */
-export function watchStandaloneFile(path: string): Promise<void> {
-  return invoke("watch_standalone_file", { path });
+/** Open a note's vault or repo root (else its own folder) as a folder
+ *  workspace in its own window, with the note as its tab. */
+export function openNoteFolder(path: string): Promise<void> {
+  return invoke("open_note_folder", { path });
+}
+
+/** A workspace made of a list of files (`SPECs/virtual-workspaces-spec.md`). */
+export interface VirtualWorkspaceInfo {
+  id: string;
+  files: string[];
+  epoch: number;
+}
+
+/** Turn this window into a virtual workspace holding `files`. */
+export function openVirtualWorkspace(files: string[]): Promise<VirtualWorkspaceInfo> {
+  return invoke("open_virtual_workspace", { files });
+}
+
+export function addVirtualFiles(files: string[]): Promise<VirtualWorkspaceInfo> {
+  return invoke("add_virtual_files", { files });
+}
+
+/** Take a file out of this window's virtual workspace (the file stays). */
+export function removeVirtualFile(path: string): Promise<VirtualWorkspaceInfo> {
+  return invoke("remove_virtual_file", { path });
 }
 
 // Global recents (persisted across workspaces in the app data dir)
@@ -255,12 +277,13 @@ export function telemetryReportDeclined(): Promise<void> {
   return invoke("telemetry_report_declined");
 }
 
-// Pending open queue (drag-drop / CLI arg / dock open). A folder open
-// carries `workspace`; a markdown-file open carries only `file` and opens
-// standalone (compact window, no workspace).
+// Pending open queue (drag-drop / CLI / Finder / Dock). Rust has already
+// routed it: `workspace` (+ `file`) opens a folder with the file as a tab;
+// `files` joins this window's virtual workspace, starting one if needed.
 export interface PendingOpenPayload {
   workspace: string | null;
   file: string | null;
+  files: string[];
 }
 
 export function takePendingOpen(): Promise<PendingOpenPayload | null> {
@@ -276,10 +299,9 @@ export interface StartupState {
   settings: Record<string, unknown>;
   recent_workspaces: string[];
   restore_bundle: RestoreWorkspaceResponse | null;
-  /** Standalone compact-mode open (CLI arg / drag-drop of a markdown file).
-   *  Mutually exclusive with `restore_bundle`; the single-file watcher is
-   *  already running by the time this returns. */
-  standalone_file: FileContent | null;
+  /** Files this window opens as a virtual workspace (from Finder or
+   *  `writer`). Mutually exclusive with `restore_bundle`. */
+  open_files: string[];
 }
 
 export function getStartupState(): Promise<StartupState> {

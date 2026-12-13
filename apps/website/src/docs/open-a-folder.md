@@ -17,7 +17,11 @@ To open an Obsidian vault, open the vault's folder. Writer doesn't need anything
 
 ## Open a single note
 
-Open a `.md` or `.markdown` file with Writer, from Finder's **Open With** menu, by dragging it onto Writer, or with `writer note.md`, and it opens in a compact window of its own, with no sidebar, tabs or status bar. Click the note's title at the top to switch to one of your recent notes. From a workspace, **Open File in Compact Window** in the command palette does the same for the note you're on.
+Open a `.md` or `.markdown` file with Writer, from Finder, by dragging it onto Writer, or with `writer note.md`, and it opens in a window of its own with just that note: tabs, search and Preferences work as usual, and the sidebar (closed to start with) lists the note. Notes you open from Finder or drag onto that window afterwards join it, so the sidebar lists everything you opened. A note that belongs to a folder you already have open in Writer opens as a tab in that folder's window instead.
+
+`writer a.md b.md c.md` opens the notes together in a new window, and `writer --add d.md` adds a note to the window you used last. This is handy for scripts and AI agents that want to show you a set of files.
+
+To see the rest of the folder a note lives in, run **Open Note's Folder** from the command palette: its vault or git repository (or else its own folder) opens as a workspace.
 
 ## What Writer does with your files
 
@@ -33,9 +37,11 @@ Large folders open quickly: the window shows the top level of the folder and you
 Choose **Writer → Install 'writer' Command Line Tool…** to add a `writer` command at `/usr/local/bin/writer`. macOS may ask for an administrator password. Then, in a terminal:
 
 ```sh
-writer .          # open the current folder
-writer ~/notes    # open a folder
-writer todo.md    # open one note
+writer .                # open the current folder
+writer ~/notes          # open a folder
+writer todo.md          # open one note
+writer a.md b.md        # open several notes in one window
+writer --add c.md       # add a note to the window you used last
 ```
 
 `writer --help` lists the options. The same menu item uninstalls the command.

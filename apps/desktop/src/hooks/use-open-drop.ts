@@ -3,55 +3,59 @@ import { listen } from "@tauri-apps/api/event";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 import { useEditorStore } from "@/stores/editor-store";
 import { useSettingsStore } from "@/stores/settings-store";
+import { setSidebarVisibleInThisWindow } from "@/hooks/use-sidebar";
 import { mark } from "@/lib/startup-metrics";
 import type { PendingOpenPayload } from "@/lib/tauri";
-import type { FileContent } from "@/types/fs";
 import * as tauri from "@/lib/tauri";
 
-/** Open a file in this window's standalone compact chrome. The shared path
- *  for startup, drag-drop, the compact picker, and the command palette. The
- *  single-file watcher is re-pointed by the `standalone-watch` subscription
- *  whenever the active file changes (covers links and back/forward too). */
-export async function openStandaloneFile(path: string, prefetched: FileContent | null = null) {
-  useWorkspaceStore.getState().setChromeMode("compact-file");
-  await useEditorStore.getState().openCompactFile(path, prefetched);
+/** Apply files routed to this window as a virtual workspace: start one (the
+ *  sidebar open when there are several files, closed for one) or add them
+ *  to the one it holds, then open the first as the active tab. */
+async function openVirtualFiles(files: string[]) {
+  const store = useWorkspaceStore.getState();
+  if (store.virtualFiles) {
+    await store.addVirtualFiles(files);
+  } else {
+    await store.openVirtualWorkspace(files);
+    setSidebarVisibleInThisWindow(files.length > 1);
+  }
+  const first = files[0];
+  if (first) await useEditorStore.getState().openFile(first);
 }
 
 /** Apply an open payload. Resolves to `true` when the open landed in this
  *  window and `false` when it was delegated to another window, so the caller
- *  knows whether this window is the one to bring forward. */
+ *  knows whether this window is the one to bring forward.
+ *
+ *  Rust has already routed the open (`route_files` in `lib.rs`): `files`
+ *  join this window's virtual workspace; `workspace` (+ `file`) opens a
+ *  folder with the file as a tab. */
 export async function handleOpenPayload(payload: PendingOpenPayload): Promise<boolean> {
-  const workspaceState = useWorkspaceStore.getState();
-  const current = workspaceState.root;
+  const { root: current, virtualFiles } = useWorkspaceStore.getState();
 
-  // File-only payload: standalone compact open. A window hosting a
-  // workspace never switches chrome — the file gets its own window.
-  if (!payload.workspace) {
-    if (!payload.file) return false;
+  if (payload.files.length > 0) {
+    // A folder window never turns into a virtual workspace. Rust only sends
+    // files here when this window looked empty, so this covers a window that
+    // restored a folder in the meantime: let Rust route them again.
     if (current) {
-      await tauri.openFileInStandaloneWindow(payload.file);
+      await tauri.openFiles(payload.files);
       return false;
     }
-    await openStandaloneFile(payload.file);
+    await openVirtualFiles(payload.files);
     return true;
   }
 
-  // Folder payload onto a standalone compact window: keep this window
-  // pure and open the workspace in a fresh window.
-  if (!current && workspaceState.chromeMode === "compact-file") {
+  if (!payload.workspace) return false;
+
+  // Another folder, or a window holding a virtual workspace: open the folder
+  // in a new window (or focus the window that has it) so nothing here is
+  // replaced.
+  if ((current && payload.workspace !== current) || (!current && virtualFiles)) {
     await tauri.openWorkspaceInNewWindow(payload.workspace, payload.file);
     return false;
   }
 
-  // Different workspace: open in a new in-process window so the current
-  // window is preserved. The new window pre-queues the pending-open payload
-  // and hydrates onto it during its normal startup flow.
-  if (current && payload.workspace !== current) {
-    await tauri.openWorkspaceInNewWindow(payload.workspace, payload.file);
-    return false;
-  }
-
-  if (payload.workspace !== current) {
+  if (!current) {
     await useWorkspaceStore.getState().openWorkspace(payload.workspace);
   }
 
@@ -61,6 +65,11 @@ export async function handleOpenPayload(payload: PendingOpenPayload): Promise<bo
   return true;
 }
 
+/** Open a folder picked in the app: here when the window is empty, else in
+ *  its own window. */
+export async function openFolder(path: string) {
+  await handleOpenPayload({ workspace: path, file: null, files: [] });
+}
 let openTask: Promise<void> = Promise.resolve();
 
 function queueOpenTask(task: () => Promise<void>) {
@@ -138,8 +147,8 @@ async function resolveStartup() {
       recentWorkspaces: startup.recent_workspaces,
     });
 
-    if (startup.standalone_file) {
-      await openStandaloneFile(startup.standalone_file.path, startup.standalone_file);
+    if (startup.open_files.length > 0) {
+      await openVirtualFiles(startup.open_files);
     } else if (startup.restore_bundle) {
       await useWorkspaceStore.getState().restoreFromBundle(startup.restore_bundle);
     }

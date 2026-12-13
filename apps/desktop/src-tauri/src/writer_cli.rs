@@ -15,15 +15,20 @@ const EXIT_USAGE: u8 = 2;
 const EXIT_RUNTIME: u8 = 3;
 
 pub const USAGE: &str = "\
-Usage: writer [PATH]
+Usage: writer [--add] [PATH...]
 
-Open a folder or markdown file in the Writer desktop app.
+Open folders or markdown files in the Writer desktop app.
+
+Markdown files given together open as one virtual workspace: a window whose
+sidebar lists exactly those files. Each folder opens as its own workspace.
 
 Arguments:
   PATH              Directory or .md/.markdown file to open. If omitted,
                     Writer launches with no target.
 
 Options:
+  -a, --add         Add the files to the virtual workspace that's open (the
+                    most recently used one) instead of opening a new one.
   -h, --help        Print this help and exit.
   -V, --version     Print version and exit.
 
@@ -40,47 +45,46 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 enum ParsedArgs {
     Help,
     Version,
-    Open { path: Option<PathBuf> },
+    Open { add: bool, paths: Vec<PathBuf> },
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum ParseError {
     UnknownFlag(String),
-    TooManyArgs,
 }
 
 impl std::fmt::Display for ParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::UnknownFlag(flag) => write!(f, "unknown option: {flag}"),
-            Self::TooManyArgs => write!(f, "expected at most one path argument"),
         }
     }
 }
 
 fn parse_args(argv: &[OsString]) -> Result<ParsedArgs, ParseError> {
     // argv[0] is the program name.
-    let mut positional: Option<PathBuf> = None;
+    let mut add = false;
+    let mut paths = Vec::new();
 
     for arg in argv.iter().skip(1) {
         if let Some(flag) = arg.to_str() {
             match flag {
                 "--help" | "-h" => return Ok(ParsedArgs::Help),
                 "--version" | "-V" => return Ok(ParsedArgs::Version),
+                "--add" | "-a" => {
+                    add = true;
+                    continue;
+                }
                 _ if flag.starts_with('-') => {
                     return Err(ParseError::UnknownFlag(flag.to_string()));
                 }
                 _ => {}
             }
         }
-
-        if positional.is_some() {
-            return Err(ParseError::TooManyArgs);
-        }
-        positional = Some(PathBuf::from(arg));
+        paths.push(PathBuf::from(arg));
     }
 
-    Ok(ParsedArgs::Open { path: positional })
+    Ok(ParsedArgs::Open { add, paths })
 }
 
 /// Resolve a user-supplied path against `cwd`. Relative paths and `.` / `..`
@@ -94,12 +98,21 @@ fn resolve_input_path(input: &Path, cwd: &Path) -> PathBuf {
     }
 }
 
+/// What the CLI asks the app to open: canonical folders and markdown files,
+/// and whether files join the open virtual workspace (`--add`) or start a
+/// new one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchRequest {
+    pub add: bool,
+    pub paths: Vec<PathBuf>,
+}
+
 /// Trait boundary between the CLI's decision logic and the actual process
-/// spawn. Lets tests observe the exact path that would be handed to the app
+/// spawn. Lets tests observe exactly what would be handed to the app
 /// without requiring Writer to be installed.
 pub trait Launcher {
-    /// Launch the Writer app. `target` is `None` for the no-arg case.
-    fn launch(&self, target: Option<&Path>) -> Result<(), LaunchError>;
+    /// Launch the Writer app. `request` is `None` for the no-arg case.
+    fn launch(&self, request: Option<&LaunchRequest>) -> Result<(), LaunchError>;
 }
 
 #[derive(Debug)]
@@ -123,31 +136,41 @@ impl From<std::io::Error> for LaunchError {
     }
 }
 
-/// Default launcher: hands the target to the OS-specific entrypoint.
+/// Default launcher: hands the request to the OS-specific entrypoint.
 pub struct SystemLauncher;
 
 impl Launcher for SystemLauncher {
-    fn launch(&self, target: Option<&Path>) -> Result<(), LaunchError> {
-        launch_system(target)
+    fn launch(&self, request: Option<&LaunchRequest>) -> Result<(), LaunchError> {
+        launch_system(request)
     }
 }
 
+/// The `writer://open` link macOS hands the app. `open -a Writer <file>`
+/// would arrive like a Finder open, which joins the open virtual workspace;
+/// the link carries the CLI's mode so the app can tell them apart.
+pub fn open_link(request: &LaunchRequest) -> String {
+    let mut url = tauri::Url::parse("writer://open").expect("static URL parses");
+    {
+        let mut query = url.query_pairs_mut();
+        query.append_pair("mode", if request.add { "add" } else { "new" });
+        for path in &request.paths {
+            query.append_pair("path", &path.to_string_lossy());
+        }
+    }
+    url.to_string()
+}
+
 #[cfg(target_os = "macos")]
-fn launch_system(target: Option<&Path>) -> Result<(), LaunchError> {
+fn launch_system(request: Option<&LaunchRequest>) -> Result<(), LaunchError> {
     use std::process::Command;
 
-    let mut cmd = if let Some(override_path) = std::env::var_os("WRITER_APP_PATH") {
-        let mut c = Command::new("open");
-        c.arg("-a").arg(override_path);
-        c
-    } else {
-        let mut c = Command::new("open");
-        c.arg("-a").arg("Writer");
-        c
-    };
-
-    if let Some(path) = target {
-        cmd.arg(path);
+    let app = std::env::var_os("WRITER_APP_PATH").unwrap_or_else(|| "Writer".into());
+    let mut cmd = Command::new("open");
+    // `-a` keeps the link going to this app copy even when another build
+    // also handles `writer://`.
+    cmd.arg("-a").arg(app);
+    if let Some(request) = request {
+        cmd.arg(open_link(request));
     }
 
     let status = cmd.status()?;
@@ -160,7 +183,7 @@ fn launch_system(target: Option<&Path>) -> Result<(), LaunchError> {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn launch_system(target: Option<&Path>) -> Result<(), LaunchError> {
+fn launch_system(request: Option<&LaunchRequest>) -> Result<(), LaunchError> {
     use std::process::Command;
 
     let program = std::env::var_os("WRITER_APP_PATH").unwrap_or_else(|| {
@@ -172,8 +195,9 @@ fn launch_system(target: Option<&Path>) -> Result<(), LaunchError> {
     });
 
     let mut cmd = Command::new(&program);
-    if let Some(path) = target {
-        cmd.arg(path);
+    if let Some(request) = request {
+        cmd.arg(if request.add { "--add" } else { "--new" });
+        cmd.args(&request.paths);
     }
 
     match cmd.spawn() {
@@ -199,7 +223,7 @@ pub fn run<L: Launcher>(argv: Vec<OsString>, cwd: &Path, launcher: &L) -> ExitCo
             println!("writer {VERSION}");
             ExitCode::from(EXIT_SUCCESS)
         }
-        Ok(ParsedArgs::Open { path }) => run_open(path, cwd, launcher),
+        Ok(ParsedArgs::Open { add, paths }) => run_open(add, paths, cwd, launcher),
         Err(err) => {
             fail_usage(err);
             ExitCode::from(EXIT_USAGE)
@@ -207,22 +231,24 @@ pub fn run<L: Launcher>(argv: Vec<OsString>, cwd: &Path, launcher: &L) -> ExitCo
     }
 }
 
-fn run_open<L: Launcher>(path: Option<PathBuf>, cwd: &Path, launcher: &L) -> ExitCode {
-    let target: Option<PathBuf> = match path {
-        None => None,
-        Some(input) => {
-            let resolved = resolve_input_path(&input, cwd);
-            match open_target::validate_and_resolve(&resolved) {
-                Ok(payload) => Some(canonical_target(&payload)),
-                Err(err) => {
-                    fail_runtime(&err);
-                    return ExitCode::from(EXIT_RUNTIME);
-                }
+fn run_open<L: Launcher>(add: bool, paths: Vec<PathBuf>, cwd: &Path, launcher: &L) -> ExitCode {
+    let mut targets = Vec::new();
+    for input in paths {
+        let resolved = resolve_input_path(&input, cwd);
+        match open_target::validate_and_resolve(&resolved) {
+            Ok(payload) => targets.push(canonical_target(&payload)),
+            Err(err) => {
+                fail_runtime(&err);
+                return ExitCode::from(EXIT_RUNTIME);
             }
         }
-    };
+    }
 
-    if let Err(err) = launcher.launch(target.as_deref()) {
+    let request = (!targets.is_empty()).then_some(LaunchRequest {
+        add,
+        paths: targets,
+    });
+    if let Err(err) = launcher.launch(request.as_ref()) {
         fail_runtime(&err);
         return ExitCode::from(EXIT_RUNTIME);
     }
@@ -230,9 +256,8 @@ fn run_open<L: Launcher>(path: Option<PathBuf>, cwd: &Path, launcher: &L) -> Exi
     ExitCode::from(EXIT_SUCCESS)
 }
 
-/// Pick the single path the app should receive. A markdown target hands
-/// back the file (opened standalone by the app), while a directory target
-/// hands back the workspace.
+/// The path the app should receive for one argument: the canonical file for
+/// a markdown file, the canonical folder for a directory.
 fn canonical_target(payload: &PendingOpenPayload) -> PathBuf {
     payload
         .file
@@ -260,7 +285,7 @@ mod tests {
     use tempfile::tempdir;
 
     struct FakeLauncher {
-        calls: RefCell<Vec<Option<PathBuf>>>,
+        calls: RefCell<Vec<Option<LaunchRequest>>>,
         fail: Option<LaunchError>,
     }
 
@@ -281,10 +306,8 @@ mod tests {
     }
 
     impl Launcher for FakeLauncher {
-        fn launch(&self, target: Option<&Path>) -> Result<(), LaunchError> {
-            self.calls
-                .borrow_mut()
-                .push(target.map(|p| p.to_path_buf()));
+        fn launch(&self, request: Option<&LaunchRequest>) -> Result<(), LaunchError> {
+            self.calls.borrow_mut().push(request.cloned());
             match &self.fail {
                 Some(LaunchError::AppNotFound(msg)) => Err(LaunchError::AppNotFound(msg.clone())),
                 Some(LaunchError::Io(err)) => Err(LaunchError::Io(std::io::Error::new(
@@ -298,6 +321,13 @@ mod tests {
 
     fn argv(parts: &[&str]) -> Vec<OsString> {
         parts.iter().map(OsString::from).collect()
+    }
+
+    fn assert_exit(code: ExitCode, expected: u8) {
+        assert_eq!(
+            format!("{code:?}"),
+            format!("{:?}", ExitCode::from(expected))
+        );
     }
 
     #[test]
@@ -328,26 +358,29 @@ mod tests {
     fn parse_no_args() {
         assert_eq!(
             parse_args(&argv(&["writer"])).unwrap(),
-            ParsedArgs::Open { path: None }
-        );
-    }
-
-    #[test]
-    fn parse_single_path() {
-        assert_eq!(
-            parse_args(&argv(&["writer", "."])).unwrap(),
             ParsedArgs::Open {
-                path: Some(PathBuf::from("."))
+                add: false,
+                paths: vec![]
             }
         );
     }
 
     #[test]
-    fn parse_rejects_multiple_positional() {
-        assert!(matches!(
-            parse_args(&argv(&["writer", "a", "b"])),
-            Err(ParseError::TooManyArgs)
-        ));
+    fn parse_several_paths_and_add() {
+        assert_eq!(
+            parse_args(&argv(&["writer", "a.md", "--add", "b.md"])).unwrap(),
+            ParsedArgs::Open {
+                add: true,
+                paths: vec![PathBuf::from("a.md"), PathBuf::from("b.md")]
+            }
+        );
+        assert_eq!(
+            parse_args(&argv(&["writer", "-a", "."])).unwrap(),
+            ParsedArgs::Open {
+                add: true,
+                paths: vec![PathBuf::from(".")]
+            }
+        );
     }
 
     #[test]
@@ -362,64 +395,76 @@ mod tests {
     fn run_no_args_launches_with_none() {
         let cwd = tempdir().unwrap();
         let launcher = FakeLauncher::new();
-        let code = run(argv(&["writer"]), cwd.path(), &launcher);
-        assert_eq!(
-            format!("{code:?}"),
-            format!("{:?}", ExitCode::from(EXIT_SUCCESS))
-        );
+        assert_exit(run(argv(&["writer"]), cwd.path(), &launcher), EXIT_SUCCESS);
         assert_eq!(launcher.calls.borrow().as_slice(), &[None]);
     }
 
     #[test]
-    fn run_directory_target_passes_canonical_workspace() {
+    fn run_passes_canonical_folders_and_files_together() {
         let cwd = tempdir().unwrap();
-        let target = cwd.path().join("project");
-        fs::create_dir(&target).unwrap();
+        let project = cwd.path().join("project");
+        fs::create_dir(&project).unwrap();
+        let a = cwd.path().join("a.md");
+        let b = cwd.path().join("b.md");
+        fs::write(&a, "").unwrap();
+        fs::write(&b, "").unwrap();
 
         let launcher = FakeLauncher::new();
-        let _ = run(argv(&["writer", "project"]), cwd.path(), &launcher);
+        let _ = run(
+            argv(&["writer", "a.md", "project", "b.md"]),
+            cwd.path(),
+            &launcher,
+        );
 
         let calls = launcher.calls.borrow();
-        assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].as_ref().unwrap(), &target.canonicalize().unwrap());
+        assert_eq!(
+            calls.as_slice(),
+            &[Some(LaunchRequest {
+                add: false,
+                paths: vec![
+                    a.canonicalize().unwrap(),
+                    project.canonicalize().unwrap(),
+                    b.canonicalize().unwrap()
+                ],
+            })]
+        );
     }
 
     #[test]
-    fn run_markdown_target_passes_file_path() {
+    fn run_add_marks_the_request() {
         let cwd = tempdir().unwrap();
-        let md = cwd.path().join("note.md");
-        fs::write(&md, "").unwrap();
-
+        fs::write(cwd.path().join("note.md"), "").unwrap();
         let launcher = FakeLauncher::new();
-        let _ = run(argv(&["writer", "note.md"]), cwd.path(), &launcher);
-
-        let calls = launcher.calls.borrow();
-        assert_eq!(calls[0].as_ref().unwrap(), &md.canonicalize().unwrap());
+        let _ = run(argv(&["writer", "--add", "note.md"]), cwd.path(), &launcher);
+        assert!(launcher.calls.borrow()[0].as_ref().unwrap().add);
     }
 
     #[test]
     fn run_unsupported_file_is_runtime_error_without_launch() {
         let cwd = tempdir().unwrap();
-        let img = cwd.path().join("pic.png");
-        fs::write(&img, "").unwrap();
+        fs::write(cwd.path().join("note.md"), "").unwrap();
+        fs::write(cwd.path().join("pic.png"), "").unwrap();
 
         let launcher = FakeLauncher::new();
-        let code = run(argv(&["writer", "pic.png"]), cwd.path(), &launcher);
-        assert_eq!(
-            format!("{code:?}"),
-            format!("{:?}", ExitCode::from(EXIT_RUNTIME))
+        let code = run(
+            argv(&["writer", "note.md", "pic.png"]),
+            cwd.path(),
+            &launcher,
         );
-        assert!(launcher.calls.borrow().is_empty());
+        assert_exit(code, EXIT_RUNTIME);
+        assert!(
+            launcher.calls.borrow().is_empty(),
+            "nothing opens when one path is bad"
+        );
     }
 
     #[test]
     fn run_missing_path_is_runtime_error() {
         let cwd = tempdir().unwrap();
         let launcher = FakeLauncher::new();
-        let code = run(argv(&["writer", "nope.md"]), cwd.path(), &launcher);
-        assert_eq!(
-            format!("{code:?}"),
-            format!("{:?}", ExitCode::from(EXIT_RUNTIME))
+        assert_exit(
+            run(argv(&["writer", "nope.md"]), cwd.path(), &launcher),
+            EXIT_RUNTIME,
         );
         assert!(launcher.calls.borrow().is_empty());
     }
@@ -428,10 +473,9 @@ mod tests {
     fn run_bad_flag_is_usage_error() {
         let cwd = tempdir().unwrap();
         let launcher = FakeLauncher::new();
-        let code = run(argv(&["writer", "--nope"]), cwd.path(), &launcher);
-        assert_eq!(
-            format!("{code:?}"),
-            format!("{:?}", ExitCode::from(EXIT_USAGE))
+        assert_exit(
+            run(argv(&["writer", "--nope"]), cwd.path(), &launcher),
+            EXIT_USAGE,
         );
         assert!(launcher.calls.borrow().is_empty());
     }
@@ -440,11 +484,35 @@ mod tests {
     fn run_propagates_launcher_failure_as_runtime_error() {
         let cwd = tempdir().unwrap();
         let launcher = FakeLauncher::failing(LaunchError::AppNotFound("nope".into()));
-        let code = run(argv(&["writer"]), cwd.path(), &launcher);
+        assert_exit(run(argv(&["writer"]), cwd.path(), &launcher), EXIT_RUNTIME);
+    }
+
+    #[test]
+    fn open_link_carries_mode_and_every_path() {
+        let request = LaunchRequest {
+            add: false,
+            paths: vec![
+                PathBuf::from("/notes/a b.md"),
+                PathBuf::from("/notes/c&d.md"),
+            ],
+        };
+        let url = tauri::Url::parse(&open_link(&request)).unwrap();
+        assert_eq!(url.scheme(), "writer");
+        assert_eq!(url.host_str(), Some("open"));
+        let pairs: Vec<(String, String)> = url.query_pairs().into_owned().collect();
         assert_eq!(
-            format!("{code:?}"),
-            format!("{:?}", ExitCode::from(EXIT_RUNTIME))
+            pairs,
+            vec![
+                ("mode".into(), "new".into()),
+                ("path".into(), "/notes/a b.md".into()),
+                ("path".into(), "/notes/c&d.md".into()),
+            ]
         );
+        let add = LaunchRequest {
+            add: true,
+            ..request
+        };
+        assert!(open_link(&add).contains("mode=add"));
     }
 
     #[test]

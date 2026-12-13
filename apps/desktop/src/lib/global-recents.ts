@@ -10,7 +10,7 @@ export function recordRecentFile(path: string) {
 }
 
 // Single write path for the global recents list: every file that becomes
-// active in this window — workspace tab, compact open, session restore's
+// active in this window — workspace tab, folder-less note, session restore's
 // focused tab — is recorded once. Background tab loads never become active,
 // so they don't flood the list.
 if (typeof window !== "undefined") {
