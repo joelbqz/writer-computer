@@ -7,8 +7,10 @@ import {
   codeBlockDecorationsExtension,
 } from "../src/lib/prosemark-core/codeFenceExtension";
 import {
+  CODE_LINE_WRAP_CLASS,
   clampOffset,
   codeBlockAt,
+  codeBlockWrapFacet,
   codeBlockScrollField,
   revealOffset,
   setCodeBlockScroll,
@@ -36,18 +38,28 @@ function scrolled(state: EditorState, from: number, offset: number): EditorState
   return state.update({ effects: setCodeBlockScroll.of({ from, offset }) }).state;
 }
 
-function lineStyles(state: EditorState): Map<number, string | undefined> {
-  const styles = new Map<number, string | undefined>();
+function lineDecorations(
+  state: EditorState,
+  wrap = false,
+): Map<number, { class: string; style: string | undefined }> {
+  const lines = new Map<number, { class: string; style: string | undefined }>();
   const decorations = __testCodeFenceExtension.buildCodeBlockDecorations(
     state,
     [{ from: 0, to: state.doc.length }],
     state.field(codeBlockScrollField),
+    wrap,
   );
   decorations.between(0, state.doc.length, (from, _to, decoration) => {
     const spec = decoration.spec as { class?: string; attributes?: { style?: string } };
-    if (spec.class?.includes("cm-fenced-code-line")) styles.set(from, spec.attributes?.style);
+    if (spec.class?.includes("cm-fenced-code-line")) {
+      lines.set(from, { class: spec.class, style: spec.attributes?.style });
+    }
   });
-  return styles;
+  return lines;
+}
+
+function lineStyles(state: EditorState): Map<number, string | undefined> {
+  return new Map([...lineDecorations(state)].map(([from, line]) => [from, line.style]));
 }
 
 describe("codeBlockAt", () => {
@@ -117,6 +129,26 @@ describe("code block decorations", () => {
     expect(firstLines.map(([, style]) => style)).toEqual(Array(3).fill("text-indent:-120px"));
     expect(secondLines.map(([, style]) => style)).toEqual(Array(3).fill(undefined));
   });
+
+  test("unwrapped lines don't carry the wrap class", () => {
+    const lines = [...lineDecorations(makeState()).values()];
+    expect(lines.some((line) => line.class.includes(CODE_LINE_WRAP_CLASS))).toBe(false);
+  });
+
+  test("with wrapping on, every line wraps and a stored offset is not rendered", () => {
+    const lines = [...lineDecorations(scrolled(makeState(), firstFrom, 120), true).values()];
+    expect(lines).toHaveLength(6);
+    expect(lines.every((line) => line.class.includes(CODE_LINE_WRAP_CLASS))).toBe(true);
+    expect(lines.every((line) => line.style === undefined)).toBe(true);
+  });
+});
+
+describe("codeBlockWrapFacet", () => {
+  test("is off unless provided, and on when provided true", () => {
+    expect(makeState().facet(codeBlockWrapFacet)).toBe(false);
+    const wrapped = EditorState.create({ extensions: codeBlockWrapFacet.of(true) });
+    expect(wrapped.facet(codeBlockWrapFacet)).toBe(true);
+  });
 });
 
 describe("scroll geometry", () => {
@@ -157,10 +189,17 @@ describe("scroll geometry", () => {
 });
 
 describe("codeFenceTheme", () => {
-  test("fenced code lines never wrap and clip their overflow", () => {
+  test("fenced code lines don't wrap by default and clip their overflow", () => {
     const line = __testCodeFenceExtension.codeFenceThemeSpec[".cm-fenced-code-line"];
     expect(line.whiteSpace).toBe("pre");
     expect(line.overflowX).toBe("clip");
+  });
+
+  test("wrapped code lines wrap, breaking inside long tokens", () => {
+    const line =
+      __testCodeFenceExtension.codeFenceThemeSpec[".cm-fenced-code-line.cm-fenced-code-line-wrap"];
+    expect(line.whiteSpace).toBe("pre-wrap");
+    expect(line.overflowWrap).toBe("anywhere");
   });
 
   test("styles the overflow scrollbar thumb", () => {
