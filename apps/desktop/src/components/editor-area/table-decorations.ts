@@ -408,7 +408,17 @@ class TableWidget extends WidgetType {
     return this.rawText === other.rawText;
   }
 
-  ignoreEvent(): boolean {
+  ignoreEvent(event: Event): boolean {
+    // A press on the wrapper below its client box is on its horizontal
+    // scrollbar (classic scrollbars take layout space; overlay ones never reach
+    // the page). Leave it to the browser so dragging the scrollbar scrolls the
+    // table instead of moving the selection in and revealing the source.
+    if (event instanceof MouseEvent && event.target instanceof HTMLElement) {
+      const target = event.target;
+      if (target.classList.contains("cm-table-widget") && event.offsetY >= target.clientHeight) {
+        return true;
+      }
+    }
     return false;
   }
 
@@ -497,6 +507,12 @@ const tableFoldExtension = foldableSyntaxFacet.of({
 const tableTheme = EditorView.baseTheme({
   ".cm-table-widget": {
     padding: `${tableWidgetVerticalPaddingEm / 2}em 0`,
+    // A table wider than the editor measure scrolls on its own instead of
+    // spilling out, where `.cm-scroller`'s clip-path cuts its right columns
+    // off. `overflow-y` is pinned so the block never becomes a vertical
+    // scroller too: vertical wheel input passes through to the document.
+    overflowX: "auto",
+    overflowY: "hidden",
   },
   ".cm-table-inner": {
     display: "inline-block",
