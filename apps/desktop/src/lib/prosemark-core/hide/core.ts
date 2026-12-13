@@ -2,7 +2,12 @@ import { Decoration, type DecorationSet, EditorView } from "@codemirror/view";
 import { type EditorState, Facet, type Range, StateField } from "@codemirror/state";
 import { syntaxTree } from "@codemirror/language";
 import type { SyntaxNodeRef } from "@lezer/common";
-import { type RangeLike, rangeTouchesRange } from "../utils";
+import {
+  type RangeLike,
+  rangeTouchesRange,
+  readOnlyChanged,
+  unfurlSelectionRanges,
+} from "../utils";
 import { unfurlFreezeFacet } from "../unfurlFreeze";
 
 const hideTheme = EditorView.theme({
@@ -35,6 +40,7 @@ export const hideBlockDecoration = Decoration.replace({
 const buildDecorations = (state: EditorState) => {
   const decorations: Range<Decoration>[] = [];
   const specs = state.facet(hidableNodeFacet);
+  const selection = unfurlSelectionRanges(state);
 
   syntaxTree(state).iterate({
     enter: (node) => {
@@ -64,7 +70,7 @@ const buildDecorations = (state: EditorState) => {
         // Check custom show zone
         if (spec.unhideZone) {
           const res = spec.unhideZone(state, node);
-          if (state.selection.ranges.some((range) => rangeTouchesRange(res, range))) {
+          if (selection.some((range) => rangeTouchesRange(res, range))) {
             continue;
           }
         }
@@ -74,7 +80,7 @@ const buildDecorations = (state: EditorState) => {
         }
 
         const hideZone = spec.hideZone ? spec.hideZone(state, node) : node;
-        const selectionTouchesHideZone = state.selection.ranges.some((range) =>
+        const selectionTouchesHideZone = selection.some((range) =>
           rangeTouchesRange(hideZone, range),
         );
         if (selectionTouchesHideZone) {
@@ -129,6 +135,11 @@ export const hideExtension = StateField.define<DecorationSet>({
   },
 
   update(deco, tr) {
+    // Toggling reading mode changes what the same selection reveals, so it
+    // rebuilds even mid-drag.
+    if (readOnlyChanged(tr.startState, tr.state)) {
+      return buildDecorations(tr.state);
+    }
     // Freeze: skip selection-driven rebuilds while a drag is in flight. Doc
     // changes still re-map positions so coordinates stay valid; only the
     // selection-touch recomputation is suppressed.

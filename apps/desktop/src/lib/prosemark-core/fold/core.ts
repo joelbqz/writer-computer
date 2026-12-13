@@ -12,7 +12,13 @@ import {
   type DecorationSet,
   EditorView,
 } from "@codemirror/view";
-import { eventHandlersWithClass, type RangeLike, selectionTouchesRange } from "../utils";
+import {
+  eventHandlersWithClass,
+  type RangeLike,
+  readOnlyChanged,
+  selectionTouchesRange,
+  unfurlSelectionRanges,
+} from "../utils";
 import { unfurlFreezeFacet } from "../unfurlFreeze";
 
 import type { SyntaxNodeRef } from "@lezer/common";
@@ -80,6 +86,7 @@ const pathMatches = (path: string, nodePath: string | string[]): boolean => {
 const buildDecorations = (state: EditorState) => {
   const decorations: Range<Decoration>[] = [];
   const index = state.facet(foldableSyntaxFacet);
+  const selection = unfurlSelectionRanges(state);
   syntaxTree(state).iterate({
     enter: (node) => {
       const candidates = index.byName.get(node.name);
@@ -89,12 +96,12 @@ const buildDecorations = (state: EditorState) => {
       const getPath = () => (path ??= lineagePath(node));
       let touchesNode: boolean | null = null;
       const selectionTouchesNodeRange = () =>
-        (touchesNode ??= selectionTouchesRange(state.selection.ranges, node));
+        (touchesNode ??= selectionTouchesRange(selection, node));
 
       const run = (spec: FoldableSyntaxSpec): boolean => {
         // Check custom unfold zone
         const selectionTouchesRange_ = spec.unfoldZone
-          ? selectionTouchesRange(state.selection.ranges, spec.unfoldZone(state, node))
+          ? selectionTouchesRange(selection, spec.unfoldZone(state, node))
           : selectionTouchesNodeRange();
 
         // A touched spec without `keepDecorationOnUnfold` ends processing for
@@ -134,6 +141,11 @@ export const foldExtension = StateField.define<DecorationSet>({
   },
 
   update(deco, tr) {
+    // Toggling reading mode changes what the same selection reveals, so it
+    // rebuilds even mid-drag.
+    if (readOnlyChanged(tr.startState, tr.state)) {
+      return buildDecorations(tr.state);
+    }
     // Freeze: skip selection-driven rebuilds while a drag is in flight. Doc
     // changes still re-map positions so coordinates stay valid; only the
     // selection-touch recomputation is suppressed.

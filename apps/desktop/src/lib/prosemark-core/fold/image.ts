@@ -1,7 +1,7 @@
 import { Decoration, type EditorView, WidgetType } from "@codemirror/view";
 import { normalizeMarkdownDestination } from "@/lib/paths";
 import { foldableSyntaxFacet, selectAllDecorationsOnSelectExtension } from "./core";
-import { iterChildren } from "../utils";
+import { iterChildren, unfurlSelectionRanges } from "../utils";
 import { resolveImageSrc } from "../imageSrc";
 
 // Last measured widget height per markdown destination. Images decode async,
@@ -97,7 +97,7 @@ export const imageExtension = [
       // image): previewing it would load `h`, `ht`, `htt`… one request (and
       // DNS lookup) per keystroke. The preview appears once the caret leaves.
       const url = urlRange;
-      if (url && state.selection.ranges.some((r) => r.from <= url.to && r.to >= url.from)) {
+      if (url && unfurlSelectionRanges(state).some((r) => r.from <= url.to && r.to >= url.from)) {
         return undefined;
       }
 

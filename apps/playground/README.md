@@ -21,6 +21,10 @@ wiki links, search, clipboard) instead of the core subset. Tauri calls are
 stubbed to fail, so local images show as broken and link opening / the native
 clipboard menu do nothing; editing and rendering behave as in the app.
 
+Add `readonly` (`?full&readonly`) to start in reading mode (the
+`editor.read-only` setting); `window.__setReadOnly(true | false)` flips it
+live.
+
 Add `dark` (`?full&dark`) for the app's dark theme tokens. The theme can also
 be flipped live with `document.documentElement.dataset.theme = "light"` (or
 `"dark"`), which is how Mermaid diagrams are checked to recolour without a

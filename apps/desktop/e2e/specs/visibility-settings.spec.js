@@ -95,17 +95,15 @@ describe("status bar and sidebar visibility settings", function () {
     strictEqual(JSON.stringify(labels), JSON.stringify(["words", "paragraphs"]));
   });
 
-  it("removes the footer entirely when every metric is off", async function () {
+  it("keeps only the options button when every metric is off", async function () {
     await setSetting("statusbar.show-words", false);
     await setSetting("statusbar.show-paragraphs", false);
     await browser.refresh();
     await waitForMount();
-    // The document restores without a footer, so wait on the editor instead.
-    const row = await $('[data-tree-path$="/README.md"]');
-    await row.waitForExist({ timeout: 10_000 });
-    await row.click();
-    await browser.pause(1_000);
-    strictEqual(await $("[data-document-footer]").isExisting(), false);
+    // The footer stays so the ⋯ menu can turn the counts back on.
+    await openReadme();
+    strictEqual(JSON.stringify(await footerMetricLabels()), JSON.stringify([]));
+    ok(await $('[data-document-footer] button[aria-label="Note options"]').isExisting());
   });
 
   it("shows the sidebar Search button by default and hides it when off", async function () {

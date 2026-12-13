@@ -41,4 +41,8 @@ The ← and → buttons in the tab bar step back and forward through the notes y
 
 The status bar at the bottom of the note shows its **words**, **characters** and **paragraphs**. Markdown syntax doesn't count: a link counts as its text, and `#` or `-` at the start of a line doesn't count as a word.
 
-Right-click the status bar to choose which counts to show. If you hide all three, the status bar goes away; turn them back on in Preferences under **Status Bar**.
+Click **⋯** at the end of the status bar, or right-click the status bar, to choose which counts to show.
+
+## Read-only mode
+
+To read a note without editing it, click **⋯** at the end of the status bar and choose **Read-only**, or run **Turn On Read-only Mode** from the command palette (⌘P). Markdown stays rendered wherever you click: links, bold text, tables, math and diagrams never turn back into their source. Typing, pasting and ticking checkboxes do nothing, and the status bar says **Read-only**. You can still select and copy text and follow links. The setting applies to every note until you turn it off the same way, or in Preferences under **Editor**.

@@ -25,6 +25,7 @@ import { linkNavigationExtension } from "./link-navigation";
 import { markdownFormatting } from "./markdown-formatting";
 import { mathDecorations } from "./math-decorations";
 import { mermaidDecorations } from "./mermaid-decorations";
+import { readOnlyModeExtensions } from "./read-only-mode";
 import { tableDecorations } from "./table-decorations";
 import { viewportParsePlugin } from "./viewport-parse";
 import { wikiLinkExtension } from "./wiki-link-extension";
@@ -96,8 +97,13 @@ export function createEditorExtensions(
   getFilePath: () => string,
   isDisposed: () => boolean,
   historyCompartment: Compartment,
+  readOnlyCompartment: Compartment,
+  readOnly: boolean,
 ): Extension[] {
   return [
+    // Reading mode lives in its own compartment so the setting can toggle it
+    // on a live view. See `read-only-mode.ts`.
+    readOnlyCompartment.of(readOnlyModeExtensions(readOnly)),
     markdown({
       codeLanguages: languages,
       extensions: [GFM, prosemarkMarkdownSyntaxExtensions, htmlBlockParserExtension],
