@@ -9,7 +9,7 @@ import { getFileName, getParentDir } from "@/lib/paths";
 import * as tauri from "@/lib/tauri";
 import type { DirEntry } from "@/types/fs";
 import { FileTreeNode } from "./file-tree-node";
-import { SidebarSection } from "./sidebar-section";
+import { fileTreeLabel } from "./use-file-tree-label";
 
 const noopToggleDirectory = async () => {};
 
@@ -25,8 +25,9 @@ function toEntry(path: string): DirEntry {
   };
 }
 
-/** The files of a virtual workspace, in one Files section, or one section
- *  per folder when they come from several. */
+/** The files of a virtual workspace as one flat list, in the order they
+ *  were added. A note whose name another note shares shows its folder,
+ *  dimmed, after the name. */
 export function VirtualFilesBrowser() {
   const files = useVirtualFiles() ?? [];
   const fileLabelMode = useSetting("appearance.sidebar-file-label") as string | undefined;
@@ -53,15 +54,18 @@ export function VirtualFilesBrowser() {
     };
   }, [files]);
 
-  const groups = useMemo(() => {
-    const byFolder = new Map<string, DirEntry[]>();
-    for (const path of files) {
-      const folder = getParentDir(path);
-      const entry = loaded.get(path) ?? toEntry(path);
-      byFolder.set(folder, [...(byFolder.get(folder) ?? []), entry]);
+  const entries = useMemo(
+    () => files.map((path) => loaded.get(path) ?? toEntry(path)),
+    [files, loaded],
+  );
+  const sharedLabels = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const entry of entries) {
+      const label = fileTreeLabel(entry, fileLabelMode);
+      counts.set(label, (counts.get(label) ?? 0) + 1);
     }
-    return [...byFolder.entries()];
-  }, [files, loaded]);
+    return new Set([...counts].filter(([, count]) => count > 1).map(([label]) => label));
+  }, [entries, fileLabelMode]);
 
   const handleOpen = useCallback(
     async (path: string) => {
@@ -96,26 +100,25 @@ export function VirtualFilesBrowser() {
 
   return (
     <ScrollFade className="min-h-0 flex-1 overflow-y-scroll scrollbar-none px-3">
-      <div data-virtual-files className="flex flex-col gap-3">
-        {groups.map(([folder, entries]) => (
-          <SidebarSection key={folder} title={groups.length > 1 ? getFileName(folder) : "Files"}>
-            <div role="tree" aria-label="Files" className="flex flex-col gap-px">
-              {entries.map((entry) => (
-                <FileTreeNode
-                  key={entry.path}
-                  entry={entry}
-                  depth={0}
-                  isExpanded={false}
-                  isRenaming={false}
-                  isSelected={false}
-                  onToggleDir={noopToggleDirectory}
-                  onOpenFile={handleOpen}
-                  onContextMenu={handleContextMenu}
-                  fileLabelMode={fileLabelMode}
-                />
-              ))}
-            </div>
-          </SidebarSection>
+      <div data-virtual-files role="tree" aria-label="Files" className="flex flex-col gap-px">
+        {entries.map((entry) => (
+          <FileTreeNode
+            key={entry.path}
+            entry={entry}
+            depth={0}
+            isExpanded={false}
+            isRenaming={false}
+            isSelected={false}
+            onToggleDir={noopToggleDirectory}
+            onOpenFile={handleOpen}
+            onContextMenu={handleContextMenu}
+            fileLabelMode={fileLabelMode}
+            detail={
+              sharedLabels.has(fileTreeLabel(entry, fileLabelMode))
+                ? getFileName(getParentDir(entry.path))
+                : undefined
+            }
+          />
         ))}
       </div>
     </ScrollFade>

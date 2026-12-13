@@ -27,11 +27,15 @@ Folders open as folder workspaces, as before. Markdown files:
 
 Files from one Finder open or one `writer` call stay together.
 
+### Names
+
+`writer --name "Release review" a.md b.md` gives the new virtual workspace a name, shown at the bottom of the sidebar instead of "2 notes". With `--add`, `--name` picks the workspace to add to: the window whose virtual workspace has that name, or a new one with that name when none does. An agent can then build a named set over several calls without depending on which window was used last. Names are per window and aren't remembered after the window closes.
+
 A window opened on a virtual workspace of one file starts with its sidebar closed; one opened with several files starts with it open. Either way the global "sidebar visible" setting is untouched.
 
 ## Inside a virtual workspace
 
-- Sidebar: a **Files** section with the files (title or filename per the sidebar label setting), grouped by folder when they come from more than one. Clicking opens a tab; right-click offers Remove from Workspace and Reveal in Finder. Pinned, Recents and Everything are folder features and are hidden.
+- Sidebar: one flat list of the files in the order they were added, with no section titles (titles or filenames per the sidebar label setting). When two notes share a name, each shows its folder, dimmed, after the name. Clicking opens a tab; right-click offers Remove from Workspace and Reveal in Finder. Pinned, Recents and Everything are folder features and are hidden. The bottom of the sidebar shows the workspace's name, or "N notes".
 - ⌘P searches the workspace's files and commands. Wiki links resolve against the same list, then next to the note.
 - ⌘N creates the note next to the active one and adds it to the workspace.
 - **Open Note's Folder** (palette) opens the active note's vault or repo root (nearest folder with `.obsidian` or `.git`), else its own folder, as a folder workspace in its own window.

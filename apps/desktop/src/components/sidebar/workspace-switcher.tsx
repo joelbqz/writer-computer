@@ -13,16 +13,18 @@ function getFolderName(path: string): string {
 }
 
 export function WorkspaceSwitcher() {
-  const { root, virtualFiles, recentWorkspaces } = useWorkspace();
+  const { root, virtualFiles, virtualName, recentWorkspaces } = useWorkspace();
   const closeWorkspace = useCloseWorkspace();
   const buttonRef = useRef<HTMLButtonElement>(null);
 
   const workspaceName = root
     ? getFolderName(root)
     : virtualFiles
-      ? virtualFiles.length === 1
-        ? "1 note"
-        : `${virtualFiles.length} notes`
+      ? virtualName
+        ? virtualName
+        : virtualFiles.length === 1
+          ? "1 note"
+          : `${virtualFiles.length} notes`
       : "No Workspace";
 
   async function handleOpenFolder() {

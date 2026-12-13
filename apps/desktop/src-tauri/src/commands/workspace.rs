@@ -781,7 +781,13 @@ pub fn open_files(paths: Vec<String>, webview: tauri::Webview, app: tauri::AppHa
         .filter_map(|path| crate::open_target::resolve_path(Path::new(path)))
         .filter_map(|payload| payload.file)
         .collect();
-    crate::route_files(&app, files, crate::OpenMode::Add, Some(webview.label()));
+    crate::route_files(
+        &app,
+        files,
+        crate::OpenMode::Add,
+        Some(webview.label()),
+        None,
+    );
 }
 
 /// Open the active note's folder as a folder workspace in its own window,
@@ -811,6 +817,7 @@ pub fn open_note_folder(path: String, app: tauri::AppHandle) -> Result<(), AppEr
 #[derive(Debug, Serialize)]
 pub struct VirtualWorkspaceInfo {
     pub id: String,
+    pub name: Option<String>,
     pub files: Vec<String>,
     pub epoch: u64,
 }
@@ -882,9 +889,15 @@ fn start_virtual_watcher(
     }
 }
 
-fn virtual_info(id: String, files: &[PathBuf], epoch: u64) -> VirtualWorkspaceInfo {
+fn virtual_info(
+    id: String,
+    name: Option<String>,
+    files: &[PathBuf],
+    epoch: u64,
+) -> VirtualWorkspaceInfo {
     VirtualWorkspaceInfo {
         id,
+        name,
         files: files
             .iter()
             .map(|f| f.to_string_lossy().into_owned())
@@ -893,10 +906,12 @@ fn virtual_info(id: String, files: &[PathBuf], epoch: u64) -> VirtualWorkspaceIn
     }
 }
 
-/// Turn this window into a virtual workspace holding `files`.
+/// Turn this window into a virtual workspace holding `files`, optionally
+/// named (`writer --name`).
 #[tauri::command]
 pub fn open_virtual_workspace(
     files: Vec<String>,
+    name: Option<String>,
     webview: tauri::Webview,
     app: tauri::AppHandle,
 ) -> Result<VirtualWorkspaceInfo, AppError> {
@@ -907,14 +922,16 @@ pub fn open_virtual_workspace(
     let label = webview.label();
     let state = app.state::<AppState>().get_or_create(label);
     let id = uuid::Uuid::new_v4().simple().to_string();
+    let name = name.filter(|name| !name.trim().is_empty());
     let workspace = crate::state::VirtualWorkspace {
         id: id.clone(),
+        name: name.clone(),
         files: files.clone(),
     };
     let (epoch, old_runtime) = state.transition_to_virtual(workspace, virtual_index(&files));
     drop_workspace_runtime_off_thread(old_runtime);
     start_virtual_watcher(&app, label, &state, &files, epoch);
-    Ok(virtual_info(id, &files, epoch))
+    Ok(virtual_info(id, name, &files, epoch))
 }
 
 fn update_virtual_files(
@@ -935,7 +952,7 @@ fn update_virtual_files(
         .ok_or(AppError::NoWorkspace)?;
     drop_watcher_off_thread(old_watcher);
     start_virtual_watcher(app, label, &state, &files, epoch);
-    Ok(virtual_info(current.id, &files, epoch))
+    Ok(virtual_info(current.id, current.name, &files, epoch))
 }
 
 /// Add files to this window's virtual workspace (files already in it are

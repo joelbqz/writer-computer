@@ -70,6 +70,8 @@ pub struct WorkspaceState {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct VirtualWorkspace {
     pub id: String,
+    /// Given with `writer --name`; shown instead of "N notes".
+    pub name: Option<String>,
     pub files: Vec<PathBuf>,
 }
 
@@ -218,6 +220,21 @@ impl WorkspaceState {
             .map(PathBuf::from)
             .collect();
         (!files.is_empty()).then_some(files)
+    }
+
+    /// The name of the virtual workspace this window holds or is about to
+    /// open, if it has one.
+    pub fn virtual_name(&self) -> Option<String> {
+        if let Some(workspace) = self.virtual_files.read().as_ref() {
+            return workspace.name.clone();
+        }
+        let startup = self.startup_open.lock().clone();
+        let pending: Vec<PendingOpenPayload> = self.pending_open.lock().iter().cloned().collect();
+        startup
+            .into_iter()
+            .chain(pending)
+            .filter(|payload| !payload.files.is_empty())
+            .find_map(|payload| payload.name)
     }
 
     /// A window showing the welcome screen with nothing on the way: it has
@@ -507,15 +524,25 @@ impl AppState {
     }
 
     /// A window whose virtual workspace (held or pending) is exactly
-    /// `files`, in any order. Repeating the same `writer a.md b.md` brings
-    /// that window forward instead of opening another.
-    pub fn find_virtual_with_files(&self, files: &[PathBuf]) -> Option<String> {
+    /// `files`, in any order, and has the name `name` when one is given.
+    /// Repeating the same `writer a.md b.md` brings that window forward
+    /// instead of opening another.
+    pub fn find_virtual_with_files(&self, files: &[PathBuf], name: Option<&str>) -> Option<String> {
         let wanted: HashSet<&PathBuf> = files.iter().collect();
         let map = self.windows.read();
         map.iter().find_map(|(label, state)| {
             let set = state.virtual_file_set()?;
-            (set.iter().collect::<HashSet<_>>() == wanted).then(|| label.clone())
+            let same_name = name.is_none_or(|name| state.virtual_name().as_deref() == Some(name));
+            (same_name && set.iter().collect::<HashSet<_>>() == wanted).then(|| label.clone())
         })
+    }
+
+    /// The window whose virtual workspace (held or pending) is named `name`.
+    pub fn find_virtual_by_name(&self, name: &str) -> Option<String> {
+        let map = self.windows.read();
+        map.iter()
+            .find(|(_, state)| state.virtual_name().as_deref() == Some(name))
+            .map(|(label, _)| label.clone())
     }
 
     /// Record that `label` was focused (or just created), for
@@ -634,18 +661,59 @@ mod tests {
         let hosting = app_state.get_or_create("hosting");
         *hosting.virtual_files.write() = Some(VirtualWorkspace {
             id: "v1".into(),
+            name: Some("Review".into()),
             files: vec![PathBuf::from("/n/a.md"), PathBuf::from("/n/b.md")],
         });
         let pending = app_state.get_or_create("pending");
-        pending.set_startup_open(PendingOpenPayload::virtual_files(vec!["/n/c.md".into()]));
+        pending.set_startup_open(PendingOpenPayload::virtual_files(
+            vec!["/n/c.md".into()],
+            None,
+        ));
 
         let find = |files: &[&str]| {
             let files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
-            app_state.find_virtual_with_files(&files)
+            app_state.find_virtual_with_files(&files, None)
         };
         assert_eq!(find(&["/n/b.md", "/n/a.md"]).as_deref(), Some("hosting"));
         assert_eq!(find(&["/n/c.md"]).as_deref(), Some("pending"));
         assert_eq!(find(&["/n/a.md"]), None);
+
+        let files = [PathBuf::from("/n/a.md"), PathBuf::from("/n/b.md")];
+        assert_eq!(
+            app_state
+                .find_virtual_with_files(&files, Some("Review"))
+                .as_deref(),
+            Some("hosting")
+        );
+        assert_eq!(
+            app_state.find_virtual_with_files(&files, Some("Other")),
+            None
+        );
+    }
+
+    #[test]
+    fn find_virtual_by_name_matches_held_and_pending_names() {
+        let app_state = AppState::new();
+        let held = app_state.get_or_create("held");
+        *held.virtual_files.write() = Some(VirtualWorkspace {
+            id: "v1".into(),
+            name: Some("Review".into()),
+            files: vec![PathBuf::from("/n/a.md")],
+        });
+        let pending = app_state.get_or_create("pending");
+        pending.set_startup_open(PendingOpenPayload::virtual_files(
+            vec!["/n/b.md".into()],
+            Some("Research".into()),
+        ));
+        assert_eq!(
+            app_state.find_virtual_by_name("Review").as_deref(),
+            Some("held")
+        );
+        assert_eq!(
+            app_state.find_virtual_by_name("Research").as_deref(),
+            Some("pending")
+        );
+        assert_eq!(app_state.find_virtual_by_name("Nope"), None);
     }
 
     #[test]
@@ -670,7 +738,10 @@ mod tests {
         );
         state.take_startup_open();
         assert!(state.is_settled_empty());
-        state.push_pending_open(PendingOpenPayload::virtual_files(vec!["/n/a.md".into()]));
+        state.push_pending_open(PendingOpenPayload::virtual_files(
+            vec!["/n/a.md".into()],
+            None,
+        ));
         assert!(!state.is_settled_empty());
     }
 

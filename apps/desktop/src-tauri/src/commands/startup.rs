@@ -23,6 +23,8 @@ pub struct StartupState {
     /// with `restore_bundle`. The frontend opens the virtual workspace itself
     /// (`open_virtual_workspace`).
     pub open_files: Vec<String>,
+    /// Name for that virtual workspace (`writer --name`), if one was given.
+    pub open_files_name: Option<String>,
 }
 
 #[tauri::command]
@@ -63,6 +65,7 @@ pub async fn get_startup_state(
                 recent_workspaces,
                 restore_bundle: None,
                 open_files: payload.files.clone(),
+                open_files_name: payload.name.clone(),
             });
         }
     }
@@ -115,5 +118,6 @@ pub async fn get_startup_state(
         recent_workspaces,
         restore_bundle,
         open_files: Vec::new(),
+        open_files_name: None,
     })
 }

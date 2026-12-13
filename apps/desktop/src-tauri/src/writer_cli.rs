@@ -15,28 +15,39 @@ const EXIT_USAGE: u8 = 2;
 const EXIT_RUNTIME: u8 = 3;
 
 pub const USAGE: &str = "\
-Usage: writer [--add] [PATH...]
+Usage: writer [--add] [--name NAME] [PATH...]
 
 Open folders or markdown files in the Writer desktop app.
 
-Markdown files given together open as one virtual workspace: a window whose
-sidebar lists exactly those files. Each folder opens as its own workspace.
+Markdown files given together open as one virtual workspace: a new window
+whose sidebar lists exactly those files. Each folder opens as its own
+workspace. Running the same command again brings that window forward.
 
 Arguments:
   PATH              Directory or .md/.markdown/.mdx file to open. If omitted,
                     Writer launches with no target.
 
 Options:
-  -a, --add         Add the files to the virtual workspace that's open (the
-                    most recently used one) instead of opening a new one.
+  -a, --add         Add the files to an existing virtual workspace instead of
+                    opening a new one: the one named NAME with --name, else
+                    the one used last.
+  -n, --name NAME   Name the virtual workspace; the name shows in its
+                    sidebar. With --add, add to the workspace with this name,
+                    starting it if none has it yet.
   -h, --help        Print this help and exit.
   -V, --version     Print version and exit.
+
+Examples:
+  writer .                                      Open the current folder
+  writer plan.md notes.md                       Open two notes in a new window
+  writer --name \"Release review\" a.md b.md      The same, with a name
+  writer --add --name \"Release review\" c.md     Add a note to that window
+  writer --add c.md                             Add to the window used last
 
 Environment:
   WRITER_APP_PATH   Override the path to the Writer bundle (macOS) or
                     binary (Linux/Windows). Useful for development builds.
 ";
-
 /// Version embedded at compile time from the Cargo package.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -45,18 +56,24 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 enum ParsedArgs {
     Help,
     Version,
-    Open { add: bool, paths: Vec<PathBuf> },
+    Open {
+        add: bool,
+        name: Option<String>,
+        paths: Vec<PathBuf>,
+    },
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum ParseError {
     UnknownFlag(String),
+    MissingValue(&'static str),
 }
 
 impl std::fmt::Display for ParseError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::UnknownFlag(flag) => write!(f, "unknown option: {flag}"),
+            Self::MissingValue(flag) => write!(f, "{flag} needs a value"),
         }
     }
 }
@@ -64,15 +81,26 @@ impl std::fmt::Display for ParseError {
 fn parse_args(argv: &[OsString]) -> Result<ParsedArgs, ParseError> {
     // argv[0] is the program name.
     let mut add = false;
+    let mut name = None;
     let mut paths = Vec::new();
 
-    for arg in argv.iter().skip(1) {
+    let mut args = argv.iter().skip(1);
+    while let Some(arg) = args.next() {
         if let Some(flag) = arg.to_str() {
             match flag {
                 "--help" | "-h" => return Ok(ParsedArgs::Help),
                 "--version" | "-V" => return Ok(ParsedArgs::Version),
                 "--add" | "-a" => {
                     add = true;
+                    continue;
+                }
+                "--name" | "-n" => {
+                    let value = args.next().ok_or(ParseError::MissingValue("--name"))?;
+                    name = Some(value.to_string_lossy().into_owned());
+                    continue;
+                }
+                _ if flag.starts_with("--name=") => {
+                    name = Some(flag["--name=".len()..].to_string());
                     continue;
                 }
                 _ if flag.starts_with('-') => {
@@ -84,7 +112,10 @@ fn parse_args(argv: &[OsString]) -> Result<ParsedArgs, ParseError> {
         paths.push(PathBuf::from(arg));
     }
 
-    Ok(ParsedArgs::Open { add, paths })
+    let name = name
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty());
+    Ok(ParsedArgs::Open { add, name, paths })
 }
 
 /// Resolve a user-supplied path against `cwd`. Relative paths and `.` / `..`
@@ -104,6 +135,8 @@ fn resolve_input_path(input: &Path, cwd: &Path) -> PathBuf {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LaunchRequest {
     pub add: bool,
+    /// `--name`: names the virtual workspace (or picks it, with `--add`).
+    pub name: Option<String>,
     pub paths: Vec<PathBuf>,
 }
 
@@ -153,6 +186,9 @@ pub fn open_link(request: &LaunchRequest) -> String {
     {
         let mut query = url.query_pairs_mut();
         query.append_pair("mode", if request.add { "add" } else { "new" });
+        if let Some(name) = &request.name {
+            query.append_pair("name", name);
+        }
         for path in &request.paths {
             query.append_pair("path", &path.to_string_lossy());
         }
@@ -197,6 +233,9 @@ fn launch_system(request: Option<&LaunchRequest>) -> Result<(), LaunchError> {
     let mut cmd = Command::new(&program);
     if let Some(request) = request {
         cmd.arg(if request.add { "--add" } else { "--new" });
+        if let Some(name) = &request.name {
+            cmd.arg("--name").arg(name);
+        }
         cmd.args(&request.paths);
     }
 
@@ -223,7 +262,7 @@ pub fn run<L: Launcher>(argv: Vec<OsString>, cwd: &Path, launcher: &L) -> ExitCo
             println!("writer {VERSION}");
             ExitCode::from(EXIT_SUCCESS)
         }
-        Ok(ParsedArgs::Open { add, paths }) => run_open(add, paths, cwd, launcher),
+        Ok(ParsedArgs::Open { add, name, paths }) => run_open(add, name, paths, cwd, launcher),
         Err(err) => {
             fail_usage(err);
             ExitCode::from(EXIT_USAGE)
@@ -231,7 +270,13 @@ pub fn run<L: Launcher>(argv: Vec<OsString>, cwd: &Path, launcher: &L) -> ExitCo
     }
 }
 
-fn run_open<L: Launcher>(add: bool, paths: Vec<PathBuf>, cwd: &Path, launcher: &L) -> ExitCode {
+fn run_open<L: Launcher>(
+    add: bool,
+    name: Option<String>,
+    paths: Vec<PathBuf>,
+    cwd: &Path,
+    launcher: &L,
+) -> ExitCode {
     let mut targets = Vec::new();
     for input in paths {
         let resolved = resolve_input_path(&input, cwd);
@@ -246,6 +291,7 @@ fn run_open<L: Launcher>(add: bool, paths: Vec<PathBuf>, cwd: &Path, launcher: &
 
     let request = (!targets.is_empty()).then_some(LaunchRequest {
         add,
+        name,
         paths: targets,
     });
     if let Err(err) = launcher.launch(request.as_ref()) {
@@ -360,6 +406,7 @@ mod tests {
             parse_args(&argv(&["writer"])).unwrap(),
             ParsedArgs::Open {
                 add: false,
+                name: None,
                 paths: vec![]
             }
         );
@@ -371,6 +418,7 @@ mod tests {
             parse_args(&argv(&["writer", "a.md", "--add", "b.md"])).unwrap(),
             ParsedArgs::Open {
                 add: true,
+                name: None,
                 paths: vec![PathBuf::from("a.md"), PathBuf::from("b.md")]
             }
         );
@@ -378,9 +426,34 @@ mod tests {
             parse_args(&argv(&["writer", "-a", "."])).unwrap(),
             ParsedArgs::Open {
                 add: true,
+                name: None,
                 paths: vec![PathBuf::from(".")]
             }
         );
+    }
+
+    #[test]
+    fn parse_name_in_both_forms_and_require_a_value() {
+        assert_eq!(
+            parse_args(&argv(&["writer", "--name", " Release review ", "a.md"])).unwrap(),
+            ParsedArgs::Open {
+                add: false,
+                name: Some("Release review".into()),
+                paths: vec![PathBuf::from("a.md")]
+            }
+        );
+        assert_eq!(
+            parse_args(&argv(&["writer", "-a", "--name=Plan", "b.md"])).unwrap(),
+            ParsedArgs::Open {
+                add: true,
+                name: Some("Plan".into()),
+                paths: vec![PathBuf::from("b.md")]
+            }
+        );
+        assert!(matches!(
+            parse_args(&argv(&["writer", "a.md", "--name"])),
+            Err(ParseError::MissingValue(_))
+        ));
     }
 
     #[test]
@@ -421,6 +494,7 @@ mod tests {
             calls.as_slice(),
             &[Some(LaunchRequest {
                 add: false,
+                name: None,
                 paths: vec![
                     a.canonicalize().unwrap(),
                     project.canonicalize().unwrap(),
@@ -491,6 +565,7 @@ mod tests {
     fn open_link_carries_mode_and_every_path() {
         let request = LaunchRequest {
             add: false,
+            name: None,
             paths: vec![
                 PathBuf::from("/notes/a b.md"),
                 PathBuf::from("/notes/c&d.md"),
@@ -510,9 +585,17 @@ mod tests {
         );
         let add = LaunchRequest {
             add: true,
-            ..request
+            ..request.clone()
         };
         assert!(open_link(&add).contains("mode=add"));
+        let named = LaunchRequest {
+            name: Some("Release review".into()),
+            ..request
+        };
+        let url = tauri::Url::parse(&open_link(&named)).unwrap();
+        assert!(url
+            .query_pairs()
+            .any(|(k, v)| k == "name" && v == "Release review"));
     }
 
     #[test]

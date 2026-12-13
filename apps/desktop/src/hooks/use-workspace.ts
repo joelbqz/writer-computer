@@ -4,6 +4,7 @@ import { useWorkspaceStore } from "@/stores/workspace-store";
 export function useWorkspace() {
   const root = useWorkspaceStore((s) => s.root);
   const virtualFiles = useWorkspaceStore((s) => s.virtualFiles);
+  const virtualName = useWorkspaceStore((s) => s.virtualName);
   const isIndexing = useWorkspaceStore((s) => s.isIndexing);
   const openWorkspace = useWorkspaceStore((s) => s.openWorkspace);
   const recentWorkspaces = useWorkspaceStore((s) => s.recentWorkspaces);
@@ -11,6 +12,7 @@ export function useWorkspace() {
   return {
     root,
     virtualFiles,
+    virtualName,
     isIndexing,
     openWorkspace,
     recentWorkspaces,

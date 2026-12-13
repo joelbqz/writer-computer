@@ -13,6 +13,8 @@ interface WorkspaceState {
    *  of a folder; `SPECs/virtual-workspaces-spec.md`). `null` for folder
    *  workspaces and empty windows. Never set together with `root`. */
   virtualFiles: string[] | null;
+  /** The virtual workspace's name (`writer --name`), if it has one. */
+  virtualName: string | null;
   workspaceEpoch: number | null;
   workspaceGeneration: number;
   fileCount: number;
@@ -27,7 +29,7 @@ interface WorkspaceState {
   openWorkspace: (path: string) => Promise<void>;
   /** Make this window a virtual workspace of `files`, replacing whatever
    *  it held. */
-  openVirtualWorkspace: (files: string[]) => Promise<void>;
+  openVirtualWorkspace: (files: string[], name?: string | null) => Promise<void>;
   /** Add files to this window's virtual workspace. */
   addVirtualFiles: (files: string[]) => Promise<void>;
   /** Take a file out of this window's virtual workspace (the file stays). */
@@ -100,6 +102,7 @@ function withNextWorkspaceGeneration(
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   root: null,
   virtualFiles: null,
+  virtualName: null,
   workspaceEpoch: null,
   workspaceGeneration: 0,
   fileCount: 0,
@@ -146,6 +149,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       withNextWorkspaceGeneration(state, {
         root: info.root,
         virtualFiles: null,
+        virtualName: null,
         workspaceEpoch: info.epoch,
         fileCount: info.file_count,
         isIndexing: true,
@@ -167,18 +171,19 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     useEditorStore.getState().ensureLauncherTab();
   },
 
-  openVirtualWorkspace: async (files: string[]) => {
+  openVirtualWorkspace: async (files: string[], name: string | null = null) => {
     useEditorStore.setState({
       openFiles: new Map(),
       tabs: [],
       activeTabId: null,
       activeFilePath: null,
     });
-    const info = await tauri.openVirtualWorkspace(files);
+    const info = await tauri.openVirtualWorkspace(files, name);
     set((state) =>
       withNextWorkspaceGeneration(state, {
         root: null,
         virtualFiles: info.files,
+        virtualName: info.name,
         workspaceEpoch: info.epoch,
         fileCount: info.files.length,
         isIndexing: false,
@@ -219,6 +224,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       withNextWorkspaceGeneration(state, {
         root: null,
         virtualFiles: null,
+        virtualName: null,
         workspaceEpoch: null,
         fileCount: 0,
         directoryCache: new Map(),
@@ -243,6 +249,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       withNextWorkspaceGeneration(state, {
         root: bundle.workspace.root,
         virtualFiles: null,
+        virtualName: null,
         workspaceEpoch: bundle.workspace.epoch,
         fileCount: bundle.workspace.file_count,
         isIndexing: true,

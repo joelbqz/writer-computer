@@ -40,9 +40,10 @@ async function invoke(cmd, args) {
 }
 
 /** What `writer [--add] PATH...` sends on macOS. */
-function openLink(mode, paths) {
+function openLink(mode, paths, name) {
   const url = new URL("writer://open");
   url.searchParams.append("mode", mode);
+  if (name) url.searchParams.append("name", name);
   for (const path of paths) url.searchParams.append("path", path);
   execFileSync("open", ["-a", APP_BUNDLE, url.toString()]);
 }
@@ -54,7 +55,7 @@ async function windowSet() {
 
 async function sidebarFiles() {
   return browser.execute(() =>
-    Array.from(document.querySelectorAll("[data-virtual-files] [role='tree'] > *")).map((row) =>
+    Array.from(document.querySelectorAll("[data-virtual-files] [role='treeitem']")).map((row) =>
       row.textContent.trim(),
     ),
   );
@@ -161,6 +162,37 @@ describe("virtual workspaces", () => {
       timeoutMsg: `expected three files, got ${JSON.stringify(await sidebarFiles())}`,
     });
     deepStrictEqual(await windowSet(), before, "no new window");
+  });
+
+  it("--name names a new virtual workspace, and --add --name adds to it", async () => {
+    const r1 = note("review/summary.md", "Summary");
+    const r2 = note("review/risks.md", "Risks");
+    const r3 = note("elsewhere/summary.md", "Summary");
+    const before = await windowSet();
+    openLink("new", [r1, r2], "Release review");
+    const handle = await waitForNewWindow(before);
+    await browser.switchToWindow(handle);
+    await browser.waitUntil(async () => (await switcherText()) === "Release review", {
+      timeout: 10_000,
+      timeoutMsg: `expected the name, got ${await switcherText()}`,
+    });
+
+    // Focus another window first: --add --name must still find this one.
+    await browser.switchToWindow(mainHandle);
+    const handles = await windowSet();
+    openLink("add", [r3], "Release review");
+    await browser.switchToWindow(handle);
+    await browser.waitUntil(async () => (await sidebarFiles()).length === 3, {
+      timeout: 10_000,
+      timeoutMsg: `expected three files, got ${JSON.stringify(await sidebarFiles())}`,
+    });
+    deepStrictEqual(await windowSet(), handles, "no new window");
+
+    // Two notes titled "Summary": each shows its folder, the other doesn't.
+    const rows = await sidebarFiles();
+    ok(rows.includes("Summaryreview") && rows.includes("Summaryelsewhere"), JSON.stringify(rows));
+    ok(rows.includes("Risks"), JSON.stringify(rows));
+    await screenshot("04-named-workspace");
   });
 
   it("a file inside an open folder window becomes a tab there", async () => {

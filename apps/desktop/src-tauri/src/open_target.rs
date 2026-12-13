@@ -33,6 +33,8 @@ pub struct PendingOpenPayload {
     pub workspace: Option<String>,
     pub file: Option<String>,
     pub files: Vec<String>,
+    /// Name for a virtual workspace started from `files` (`writer --name`).
+    pub name: Option<String>,
 }
 
 impl PendingOpenPayload {
@@ -40,13 +42,14 @@ impl PendingOpenPayload {
         Self {
             workspace: Some(workspace),
             file,
-            files: Vec::new(),
+            ..Self::default()
         }
     }
 
-    pub fn virtual_files(files: Vec<String>) -> Self {
+    pub fn virtual_files(files: Vec<String>, name: Option<String>) -> Self {
         Self {
             files,
+            name,
             ..Self::default()
         }
     }

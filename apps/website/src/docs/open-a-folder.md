@@ -19,7 +19,7 @@ To open an Obsidian vault, open the vault's folder. Writer doesn't need anything
 
 Open a `.md`, `.markdown` or `.mdx` file with Writer, from Finder, by dragging it onto Writer, or with `writer note.md`, and it opens in a window of its own with just that note: tabs, search and Preferences work as usual, and the sidebar (closed to start with) lists the note. Notes you open from Finder or drag onto that window afterwards join it, so the sidebar lists everything you opened. A note that belongs to a folder you already have open in Writer opens as a tab in that folder's window instead.
 
-`writer a.md b.md c.md` opens the notes together in a new window, and `writer --add d.md` adds a note to the window you used last. This is handy for scripts and AI agents that want to show you a set of files.
+`writer a.md b.md c.md` opens the notes together in a new window, and `writer --add d.md` adds a note to the window you used last. Add `--name "Release review"` to name the window's set of notes; with `--add`, the name picks which window to add to (and starts one if there isn't one yet). This is handy for scripts and AI agents that want to show you a set of files.
 
 To see the rest of the folder a note lives in, run **Open Note's Folder** from the command palette: its vault or git repository (or else its own folder) opens as a workspace.
 
@@ -43,6 +43,8 @@ writer ~/notes          # open a folder
 writer todo.md          # open one note
 writer a.md b.md        # open several notes in one window
 writer --add c.md       # add a note to the window you used last
+writer --name "Review" a.md b.md   # name the window's set of notes
+writer --add --name "Review" c.md  # add to the window named "Review"
 ```
 
 `writer --help` lists the options. The same menu item uninstalls the command.

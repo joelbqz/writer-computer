@@ -158,13 +158,18 @@ export function openNoteFolder(path: string): Promise<void> {
 /** A workspace made of a list of files (`SPECs/virtual-workspaces-spec.md`). */
 export interface VirtualWorkspaceInfo {
   id: string;
+  /** A name given with `writer --name`; `null` when none was. */
+  name: string | null;
   files: string[];
   epoch: number;
 }
 
 /** Turn this window into a virtual workspace holding `files`. */
-export function openVirtualWorkspace(files: string[]): Promise<VirtualWorkspaceInfo> {
-  return invoke("open_virtual_workspace", { files });
+export function openVirtualWorkspace(
+  files: string[],
+  name: string | null = null,
+): Promise<VirtualWorkspaceInfo> {
+  return invoke("open_virtual_workspace", { files, name });
 }
 
 export function addVirtualFiles(files: string[]): Promise<VirtualWorkspaceInfo> {
@@ -285,6 +290,8 @@ export interface PendingOpenPayload {
   workspace: string | null;
   file: string | null;
   files: string[];
+  /** Name for a virtual workspace started from `files` (`writer --name`). */
+  name: string | null;
 }
 
 export function takePendingOpen(): Promise<PendingOpenPayload | null> {
@@ -303,6 +310,8 @@ export interface StartupState {
   /** Files this window opens as a virtual workspace (from Finder or
    *  `writer`). Mutually exclusive with `restore_bundle`. */
   open_files: string[];
+  /** Name for that virtual workspace (`writer --name`), if one was given. */
+  open_files_name: string | null;
 }
 
 export function getStartupState(): Promise<StartupState> {

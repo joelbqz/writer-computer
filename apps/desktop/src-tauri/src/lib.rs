@@ -55,6 +55,9 @@ pub enum OpenMode {
 struct OpenRequest {
     folders: Vec<String>,
     files: Vec<String>,
+    /// `writer --name`: names a new virtual workspace, or with `--add`
+    /// picks the one to add to.
+    name: Option<String>,
 }
 
 fn classify_paths<P: AsRef<Path>>(paths: impl IntoIterator<Item = P>) -> OpenRequest {
@@ -78,15 +81,27 @@ fn classify_paths<P: AsRef<Path>>(paths: impl IntoIterator<Item = P>) -> OpenReq
 fn parse_open_args(args: &[String]) -> (OpenMode, OpenRequest) {
     let mut mode = OpenMode::Add;
     let mut paths = Vec::new();
-    for arg in args {
+    let mut name = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
         match arg.as_str() {
             "--new" => mode = OpenMode::New,
             "--add" => mode = OpenMode::Add,
+            "--name" => name = args.next().cloned(),
+            _ if arg.starts_with("--name=") => name = Some(arg["--name=".len()..].to_string()),
             _ if arg.starts_with('-') => {}
             _ => paths.push(PathBuf::from(arg)),
         }
     }
-    (mode, classify_paths(paths))
+    let mut request = classify_paths(paths);
+    request.name = clean_name(name);
+    (mode, request)
+}
+
+/// A workspace name, trimmed; `None` when empty.
+fn clean_name(name: Option<String>) -> Option<String> {
+    name.map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
 }
 
 /// Parse a `writer://open?mode=new&path=…&path=…` link, which macOS
@@ -99,15 +114,19 @@ fn parse_open_url(url: &tauri::Url) -> Option<(OpenMode, OpenRequest)> {
     }
     let mut mode = OpenMode::New;
     let mut paths = Vec::new();
+    let mut name = None;
     for (key, value) in url.query_pairs() {
         match (key.as_ref(), value.as_ref()) {
             ("mode", "add") => mode = OpenMode::Add,
             ("mode", _) => mode = OpenMode::New,
             ("path", path) => paths.push(PathBuf::from(path)),
+            ("name", value) => name = Some(value.to_string()),
             _ => {}
         }
     }
-    Some((mode, classify_paths(paths)))
+    let mut request = classify_paths(paths);
+    request.name = clean_name(name);
+    Some((mode, request))
 }
 
 /// Hand an open to a window: through its startup slot if it hasn't read it
@@ -159,22 +178,44 @@ fn pick_virtual_target(
 }
 
 /// Route markdown files opened together (see [`OpenMode`]). `origin` is the
-/// window they were dropped or opened in, if any.
+/// window they were dropped or opened in, if any. `name` (`writer --name`)
+/// names a new virtual workspace; with [`OpenMode::Add`] it picks the one
+/// to add to, starting it when no window has that name.
 pub(crate) fn route_files(
     app: &tauri::AppHandle,
     files: Vec<String>,
     mode: OpenMode,
     origin: Option<&str>,
+    name: Option<String>,
 ) {
     if files.is_empty() {
         return;
     }
     let app_state = app.state::<AppState>();
+
+    // Adding by name: the named set gets every file, even ones inside an
+    // open folder, since the caller asked for that set explicitly.
+    if let (OpenMode::Add, Some(name)) = (mode, &name) {
+        match app_state.find_virtual_by_name(name) {
+            Some(label) => deliver_open(
+                app,
+                &label,
+                PendingOpenPayload::virtual_files(files, Some(name.clone())),
+            ),
+            None => {
+                if let Err(err) = open_virtual_window(app, files, Some(name.clone())) {
+                    eprintln!("failed to open a virtual workspace window: {err:?}");
+                }
+            }
+        }
+        return;
+    }
+
     let mut rest = Vec::new();
     match mode {
         OpenMode::New => {
             let set: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
-            if let Some(label) = app_state.find_virtual_with_files(&set) {
+            if let Some(label) = app_state.find_virtual_with_files(&set, name.as_deref()) {
                 if let Some(window) = app.get_webview_window(&label) {
                     reveal_window(&window);
                 }
@@ -203,9 +244,9 @@ pub(crate) fn route_files(
         return;
     }
     match pick_virtual_target(app, mode, origin) {
-        Some(label) => deliver_open(app, &label, PendingOpenPayload::virtual_files(rest)),
+        Some(label) => deliver_open(app, &label, PendingOpenPayload::virtual_files(rest, name)),
         None => {
-            if let Err(err) = open_virtual_window(app, rest) {
+            if let Err(err) = open_virtual_window(app, rest, name) {
                 eprintln!("failed to open a virtual workspace window: {err:?}");
             }
         }
@@ -247,7 +288,7 @@ fn route_request(app: &tauri::AppHandle, mode: OpenMode, request: OpenRequest) {
     for folder in request.folders {
         route_folder(app, folder);
     }
-    route_files(app, request.files, mode, None);
+    route_files(app, request.files, mode, None, request.name);
 }
 /// Push an open payload into the target window's pending-open queue and emit
 /// the notification so the frontend in that window drains it. Events are
@@ -294,7 +335,7 @@ fn attach_window_handlers(app: &tauri::AppHandle, window: &WebviewWindow) {
             if let Some(folder) = request.folders.into_iter().next() {
                 queue_open_event(&handle, &label, PendingOpenPayload::folder(folder, None));
             }
-            route_files(&handle, request.files, OpenMode::Add, Some(&label));
+            route_files(&handle, request.files, OpenMode::Add, Some(&label), None);
         }
         WindowEvent::Focused(true) => {
             handle.state::<AppState>().note_focused(&label);
@@ -354,16 +395,17 @@ pub(crate) fn open_new_workspace_window(
     build_secondary_window(app, label)
 }
 
-/// Open a new window holding a virtual workspace of `files`.
+/// Open a new window holding a virtual workspace of `files`, optionally named.
 pub(crate) fn open_virtual_window(
     app: &tauri::AppHandle,
     files: Vec<String>,
+    name: Option<String>,
 ) -> Result<(), AppError> {
     let label = format!("w-{}", uuid::Uuid::new_v4().simple());
     let app_state = app.state::<AppState>();
     let state = app_state.get_or_create(&label);
     init_window_settings(app, &state)?;
-    state.set_startup_open(PendingOpenPayload::virtual_files(files));
+    state.set_startup_open(PendingOpenPayload::virtual_files(files, name));
     // Count it as the most recent window now, so files opened before it
     // first gets focus (quick successive `writer --add`) join it.
     app_state.note_focused(&label);
@@ -671,7 +713,7 @@ fn handle_single_instance(app: &tauri::AppHandle, argv: Vec<String>) {
                 eprintln!("failed to open new window from single-instance argv: {err:?}");
             }
         }
-        route_files(app, request.files, mode, None);
+        route_files(app, request.files, mode, None, request.name);
         return;
     }
     // Re-launch with no path: bring an existing window forward.
@@ -894,7 +936,26 @@ mod open_parsing_tests {
 
         let (mode, request) = parse_open_args(&["--new".into(), a.clone(), b.clone()]);
         assert_eq!(mode, OpenMode::New);
-        assert_eq!(request.files, vec![a, b]);
+        assert_eq!(request.files, vec![a.clone(), b.clone()]);
+        assert_eq!(request.name, None);
+    }
+
+    #[test]
+    fn open_args_take_a_name_in_either_form_and_ignore_a_blank_one() {
+        let (_dir, _root, a, _b) = fixture();
+        let (_, request) = parse_open_args(&["--name".into(), "Review".into(), a.clone()]);
+        assert_eq!(request.name.as_deref(), Some("Review"));
+        assert_eq!(
+            request.files,
+            vec![a.clone()],
+            "the name is not taken as a path"
+        );
+
+        let (_, request) = parse_open_args(&["--name= Plan ".into(), a.clone()]);
+        assert_eq!(request.name.as_deref(), Some("Plan"));
+
+        let (_, request) = parse_open_args(&["--name=".into(), a]);
+        assert_eq!(request.name, None);
     }
 
     #[cfg(target_os = "macos")]
@@ -911,8 +972,12 @@ mod open_parsing_tests {
         assert_eq!(request.files, vec![a.clone(), b]);
 
         let mut url = tauri::Url::parse("writer://open").unwrap();
-        url.query_pairs_mut().append_pair("path", &a);
-        assert_eq!(parse_open_url(&url).unwrap().0, OpenMode::New);
+        url.query_pairs_mut()
+            .append_pair("path", &a)
+            .append_pair("name", "Release review");
+        let (mode, request) = parse_open_url(&url).unwrap();
+        assert_eq!(mode, OpenMode::New);
+        assert_eq!(request.name.as_deref(), Some("Release review"));
 
         let file_url = tauri::Url::from_file_path(&a).unwrap();
         assert!(parse_open_url(&file_url).is_none());

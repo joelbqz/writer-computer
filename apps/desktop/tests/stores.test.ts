@@ -938,14 +938,19 @@ describe("handleOpenPayload", () => {
   test("same-workspace file payload keeps normal workspace chrome", async () => {
     mockedInvoke.mockResolvedValue({ path: "/ws/a.md", content: "a", modified_at: 1 });
 
-    await handleOpenPayload({ workspace: "/ws", file: "/ws/a.md", files: [] });
+    await handleOpenPayload({ workspace: "/ws", file: "/ws/a.md", files: [], name: null });
     expect(tabPaths()).toEqual(["/ws/a.md"]);
   });
 
   test("files routed to a folder window are handed back to Rust to route again", async () => {
     mockedInvoke.mockResolvedValue(undefined);
 
-    await handleOpenPayload({ workspace: null, file: null, files: ["/anywhere/note.md"] });
+    await handleOpenPayload({
+      workspace: null,
+      file: null,
+      files: ["/anywhere/note.md"],
+      name: null,
+    });
 
     expect(mockedInvoke).toHaveBeenCalledWith("open_files", { paths: ["/anywhere/note.md"] });
     expect(useWorkspaceStore.getState().root).toBe("/ws");
@@ -961,7 +966,7 @@ describe("handleOpenPayload", () => {
     });
     useWorkspaceStore.setState({ root: null, virtualFiles: null });
 
-    await handleOpenPayload({ workspace: null, file: null, files: ["/anywhere/a.md"] });
+    await handleOpenPayload({ workspace: null, file: null, files: ["/anywhere/a.md"], name: null });
 
     expect(useWorkspaceStore.getState().virtualFiles).toEqual(["/anywhere/a.md"]);
     expect(useWorkspaceStore.getState().root).toBeNull();
@@ -979,11 +984,36 @@ describe("handleOpenPayload", () => {
     });
     useWorkspaceStore.setState({ root: null, virtualFiles: null });
 
-    await handleOpenPayload({ workspace: null, file: null, files: ["/n/a.md", "/n/b.md"] });
+    await handleOpenPayload({
+      workspace: null,
+      file: null,
+      files: ["/n/a.md", "/n/b.md"],
+      name: null,
+    });
 
     expect(useWorkspaceStore.getState().virtualFiles).toEqual(["/n/a.md", "/n/b.md"]);
     expect(tabPaths()).toEqual(["/n/a.md"]);
     expect(isSidebarVisibleNow()).toBe(true);
+  });
+
+  test("a named virtual workspace keeps its name", async () => {
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "open_virtual_workspace") {
+        const { files, name } = args as { files: string[]; name: string | null };
+        return { id: "v", name, files, epoch: 7 };
+      }
+      if (command === "read_file") return { path: "/n/a.md", content: "a", modified_at: 1 };
+      return undefined;
+    });
+    useWorkspaceStore.setState({ root: null, virtualFiles: null, virtualName: null });
+
+    await handleOpenPayload({ workspace: null, file: null, files: ["/n/a.md"], name: "Review" });
+
+    expect(mockedInvoke).toHaveBeenCalledWith("open_virtual_workspace", {
+      files: ["/n/a.md"],
+      name: "Review",
+    });
+    expect(useWorkspaceStore.getState().virtualName).toBe("Review");
   });
 
   test("files on a virtual workspace window join it and the first becomes the tab", async () => {
@@ -996,7 +1026,7 @@ describe("handleOpenPayload", () => {
     });
     useWorkspaceStore.setState({ root: null, virtualFiles: ["/n/a.md"] });
 
-    await handleOpenPayload({ workspace: null, file: null, files: ["/m/c.md"] });
+    await handleOpenPayload({ workspace: null, file: null, files: ["/m/c.md"], name: null });
 
     expect(mockedInvoke).toHaveBeenCalledWith("add_virtual_files", { files: ["/m/c.md"] });
     expect(useWorkspaceStore.getState().virtualFiles).toEqual(["/n/a.md", "/m/c.md"]);
@@ -1007,7 +1037,7 @@ describe("handleOpenPayload", () => {
     mockedInvoke.mockResolvedValue(undefined);
     useWorkspaceStore.setState({ root: null, virtualFiles: ["/n/a.md"] });
 
-    await handleOpenPayload({ workspace: "/other", file: null, files: [] });
+    await handleOpenPayload({ workspace: "/other", file: null, files: [], name: null });
 
     expect(mockedInvoke).toHaveBeenCalledWith("open_workspace_in_new_window", {
       path: "/other",
@@ -1025,7 +1055,7 @@ describe("handleOpenPayload", () => {
     });
     useWorkspaceStore.setState({ root: null });
 
-    await handleOpenPayload({ workspace: "/vault", file: "/vault/a.md", files: [] });
+    await handleOpenPayload({ workspace: "/vault", file: "/vault/a.md", files: [], name: null });
 
     expect(useWorkspaceStore.getState().root).toBe("/vault");
     expect(tabPaths()).toEqual(["/vault/a.md"]);
@@ -1034,7 +1064,7 @@ describe("handleOpenPayload", () => {
   test("different workspace payload delegates to a new window", async () => {
     mockedInvoke.mockResolvedValue(undefined);
 
-    await handleOpenPayload({ workspace: "/other", file: "/other/a.md", files: [] });
+    await handleOpenPayload({ workspace: "/other", file: "/other/a.md", files: [], name: null });
 
     expect(mockedInvoke).toHaveBeenCalledWith("open_workspace_in_new_window", {
       path: "/other",

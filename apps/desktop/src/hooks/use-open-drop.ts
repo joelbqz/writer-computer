@@ -11,12 +11,12 @@ import * as tauri from "@/lib/tauri";
 /** Apply files routed to this window as a virtual workspace: start one (the
  *  sidebar open when there are several files, closed for one) or add them
  *  to the one it holds, then open the first as the active tab. */
-async function openVirtualFiles(files: string[]) {
+async function openVirtualFiles(files: string[], name: string | null = null) {
   const store = useWorkspaceStore.getState();
   if (store.virtualFiles) {
     await store.addVirtualFiles(files);
   } else {
-    await store.openVirtualWorkspace(files);
+    await store.openVirtualWorkspace(files, name);
     setSidebarVisibleInThisWindow(files.length > 1);
   }
   const first = files[0];
@@ -41,7 +41,7 @@ export async function handleOpenPayload(payload: PendingOpenPayload): Promise<bo
       await tauri.openFiles(payload.files);
       return false;
     }
-    await openVirtualFiles(payload.files);
+    await openVirtualFiles(payload.files, payload.name);
     return true;
   }
 
@@ -68,7 +68,7 @@ export async function handleOpenPayload(payload: PendingOpenPayload): Promise<bo
 /** Open a folder picked in the app: here when the window is empty, else in
  *  its own window. */
 export async function openFolder(path: string) {
-  await handleOpenPayload({ workspace: path, file: null, files: [] });
+  await handleOpenPayload({ workspace: path, file: null, files: [], name: null });
 }
 let openTask: Promise<void> = Promise.resolve();
 
@@ -148,7 +148,7 @@ async function resolveStartup() {
     });
 
     if (startup.open_files.length > 0) {
-      await openVirtualFiles(startup.open_files);
+      await openVirtualFiles(startup.open_files, startup.open_files_name);
     } else if (startup.restore_bundle) {
       await useWorkspaceStore.getState().restoreFromBundle(startup.restore_bundle);
     }
