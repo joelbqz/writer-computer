@@ -5,6 +5,21 @@ export function getFileExtension(path: string): string {
   return path.slice(lastDot + 1);
 }
 
+/** Extensions Writer treats as markdown notes, in lookup priority order.
+ *  Mirrors `MARKDOWN_EXTENSIONS` in `src-tauri/src/markdown.rs`, which
+ *  decides what the sidebar, index, search and watcher see. */
+export const MARKDOWN_EXTENSIONS = ["md", "markdown", "mdx"] as const;
+
+export function isMarkdownPath(path: string): boolean {
+  const extension = getFileExtension(path).toLowerCase();
+  return (MARKDOWN_EXTENSIONS as readonly string[]).includes(extension);
+}
+
+/** Drop a trailing markdown extension (any case); other paths are returned as is. */
+export function stripMarkdownExtension(path: string): string {
+  return isMarkdownPath(path) ? path.slice(0, path.lastIndexOf(".")) : path;
+}
+
 const WINDOWS_ABSOLUTE_PATH = /^[A-Za-z]:[\\/]/;
 const EXPLICIT_URL_SCHEME = /^[A-Za-z][A-Za-z\d+.-]*:/;
 const MARKDOWN_ESCAPABLE = new Set(`!"#$%&'()*+,-./:;<=>?@[\\]^_\`{|}~ \t`.split(""));
@@ -144,10 +159,12 @@ export async function resolveLinkTarget(
   const decodedTarget = decodeLinkPath(target);
   const resolvedPath = resolvePath(getParentDir(currentFilePath), decodedTarget);
 
-  const extension = getFileExtension(resolvedPath).toLowerCase();
-  const isMarkdown = extension === "md" || extension === "markdown";
+  const extension = getFileExtension(resolvedPath);
 
-  if (isMarkdown && (!workspaceRoot || isPathInsideRoot(resolvedPath, workspaceRoot))) {
+  if (
+    isMarkdownPath(resolvedPath) &&
+    (!workspaceRoot || isPathInsideRoot(resolvedPath, workspaceRoot))
+  ) {
     return { kind: "internal", path: resolvedPath, ...(anchor ? { anchor } : {}) };
   }
 
@@ -168,10 +185,8 @@ export async function resolveLinkTarget(
 
     for (const base of bases) {
       const candidates = [
-        `${base}.md`,
-        `${base}.markdown`,
-        `${base}/index.md`,
-        `${base}/index.markdown`,
+        ...MARKDOWN_EXTENSIONS.map((ext) => `${base}.${ext}`),
+        ...MARKDOWN_EXTENSIONS.map((ext) => `${base}/index.${ext}`),
         `${base}/README.md`,
       ];
       for (const candidate of candidates) {

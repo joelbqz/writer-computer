@@ -98,15 +98,12 @@ fn push_recent(recents: &mut Vec<RecentEntry>, path: String, opened_at: u64) {
     recents.truncate(MAX_RECENT_FILES);
 }
 
-// Match `markdown_file_entry`'s display filter (`.md` only) so every entry
+// Match `markdown_file_entry`'s display filter so every entry
 // this records can actually be shown by `get_recent_files_global` — entries
 // recorded under a wider filter were persisted but silently dropped at read
 // time, leaving the picker empty.
 fn is_markdown_file(path: &Path) -> bool {
-    path.is_file()
-        && path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+    path.is_file() && crate::markdown::is_markdown_path(path)
 }
 
 /// Record a file open into the global recents list. Non-markdown and
@@ -245,11 +242,14 @@ mod tests {
     fn is_markdown_file_rejects_non_markdown_and_missing() {
         let dir = tempfile::TempDir::new().unwrap();
         let md = dir.path().join("note.md");
+        let mdx = dir.path().join("page.mdx");
         let txt = dir.path().join("note.txt");
         std::fs::write(&md, "# hi").unwrap();
+        std::fs::write(&mdx, "# hi").unwrap();
         std::fs::write(&txt, "hi").unwrap();
 
         assert!(is_markdown_file(&md));
+        assert!(is_markdown_file(&mdx));
         assert!(!is_markdown_file(&txt));
         assert!(!is_markdown_file(&dir.path().join("missing.md")));
         assert!(!is_markdown_file(dir.path()));
