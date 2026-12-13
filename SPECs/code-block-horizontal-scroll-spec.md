@@ -45,11 +45,32 @@ of breaking mid-token and destroying indentation.
   and its position tracks the offset (`thumbGeometry`). Dragging it takes
   mouse moves on the window for the length of the drag and dispatches `setCodeBlockScroll`.
 
+## Wrapping (issue #161)
+
+Some code reads better wrapped (long JSON values), so wrapping is a setting:
+`editor.wrap-code-blocks` (Editor → Wrap Code Blocks, default off). It covers
+every block `isCodeBlockNode` matches, frontmatter included.
+
+- `codeBlockWrapFacet` (`codeFenceScroll.ts`) carries the value into the
+  editor. `editor-extensions.ts` provides it through a compartment seeded from
+  the settings store and reconfigured from a store subscription, so open notes
+  rewrap as soon as the setting flips.
+- With it on, every code line gets `cm-fenced-code-line-wrap`
+  (`white-space: pre-wrap`, `overflow-wrap: anywhere` so a long token with no
+  spaces still breaks) and no `text-indent`. The wheel handler, caret reveal
+  and scrollbar layer do nothing, since nothing overflows.
+- Offsets stay in `codeBlockScrollField` while wrapped, so turning wrapping
+  off returns each block to where it was scrolled (the caret-reveal pass then
+  clamps it as usual).
+- Wrapped continuation lines start at the block's left edge, not under the
+  line's own indentation.
+
 ## Validation
 
 - Unit tests (`tests/code-fence-scroll.test.ts`): block lookup, field
   set/remove/remap/prune, per-line `text-indent` decoration, geometry helpers
-  (including thumb size and position), theme rules.
+  (including thumb size and position), theme rules, and with wrapping on: the
+  wrap class on every line and no `text-indent` even for a scrolled block.
 - E2E (`e2e/specs/code-block-scroll.spec.js`): long line renders unwrapped at
   the same height as a short one; a synthetic horizontal wheel scrolls all
   lines together; the offset clamps at the widest line and returns to zero;

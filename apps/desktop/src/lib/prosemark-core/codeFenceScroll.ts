@@ -1,5 +1,5 @@
 import { syntaxTree } from "@codemirror/language";
-import { type EditorState, StateEffect, StateField } from "@codemirror/state";
+import { type EditorState, Facet, StateEffect, StateField } from "@codemirror/state";
 import {
   type EditorView,
   layer,
@@ -27,7 +27,21 @@ import { isFrontmatterNode } from "./markdown/frontmatter";
  * layers, and the caret is revealed by the same offset the wheel moves. For the
  * same reason there is no native scrollbar: an overflowing block gets a thumb
  * drawn in its own layer along its bottom edge, dragged through the same effect.
+ *
+ * With `codeBlockWrapFacet` on, code lines wrap like prose instead: nothing
+ * overflows, so the offsets are not rendered and the wheel, caret reveal and
+ * scrollbar all stand down. Offsets stay in the field, so turning wrapping off
+ * again brings each block back where it was scrolled.
  */
+
+/** Whether code blocks wrap long lines instead of scrolling them sideways
+ *  (the `editor.wrap-code-blocks` setting). Off unless a provider turns it on. */
+export const codeBlockWrapFacet = Facet.define<boolean, boolean>({
+  combine: (values) => values.some(Boolean),
+});
+
+export const codeBlockWrapChanged = (update: ViewUpdate): boolean =>
+  update.state.facet(codeBlockWrapFacet) !== update.startState.facet(codeBlockWrapFacet);
 
 export type CodeBlockScroll = { from: number; offset: number };
 
@@ -38,6 +52,7 @@ export const setCodeBlockScroll = StateEffect.define<CodeBlockScroll>({
 export const CODE_LINE_CLASS = "cm-fenced-code-line";
 export const CODE_LINE_FIRST_CLASS = "cm-fenced-code-line-first";
 export const CODE_LINE_LAST_CLASS = "cm-fenced-code-line-last";
+export const CODE_LINE_WRAP_CLASS = "cm-fenced-code-line-wrap";
 export const SCROLLBAR_THUMB_CLASS = "cm-code-scrollbar-thumb";
 const SCROLLBAR_DRAGGING_CLASS = "cm-code-scrollbar-dragging";
 
@@ -201,6 +216,7 @@ function lineElementAt(view: EditorView, pos: number): Element | null {
 /** Read phase: the offsets that need to change so the caret is visible in its
  *  block and no visible block is scrolled past its content (after a resize). */
 function measureScrollTargets(view: EditorView): CodeBlockScroll[] {
+  if (view.state.facet(codeBlockWrapFacet)) return [];
   const offsets = view.state.field(codeBlockScrollField);
   const targets: CodeBlockScroll[] = [];
   const handled = new Set<number>();
@@ -241,6 +257,7 @@ function measureScrollTargets(view: EditorView): CodeBlockScroll[] {
 function handleWheel(event: WheelEvent, view: EditorView): boolean {
   // Vertical (and axis-locked diagonal) gestures keep scrolling the page.
   if (Math.abs(event.deltaX) <= Math.abs(event.deltaY)) return false;
+  if (view.state.facet(codeBlockWrapFacet)) return false;
   if (!(event.target instanceof Element)) return false;
   const line = event.target.closest(`.${CODE_LINE_CLASS}`);
   if (!line || !view.contentDOM.contains(line)) return false;
@@ -305,6 +322,7 @@ class ScrollbarThumb implements LayerMarker {
 /** Read phase: one thumb per overflowing block whose closing line is rendered,
  *  laid along that line's content box, just above its bottom edge. */
 function scrollbarMarkers(view: EditorView): ScrollbarThumb[] {
+  if (view.state.facet(codeBlockWrapFacet)) return [];
   const offsets = view.state.field(codeBlockScrollField);
   const scroller = view.scrollDOM.getBoundingClientRect();
   const baseLeft = scroller.left - view.scrollDOM.scrollLeft * view.scaleX;
@@ -387,6 +405,7 @@ const codeBlockScrollbarLayer = layer({
   update: (update) =>
     update.docChanged ||
     update.viewportChanged ||
+    codeBlockWrapChanged(update) ||
     update.state.field(codeBlockScrollField) !== update.startState.field(codeBlockScrollField),
   mount: mountScrollbarDrag,
 });
