@@ -1033,6 +1033,42 @@ describe("handleOpenPayload", () => {
     expect(tabPaths()).toEqual(["/m/c.md"]);
   });
 
+  test("a note opened by following a link joins the virtual workspace", async () => {
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "add_virtual_files")
+        return { id: "v", name: null, files: ["/n/a.md", "/n/b.md"], epoch: 9 };
+      if (command === "read_file")
+        return { path: (args as { path: string }).path, content: "x", modified_at: 1 };
+      return undefined;
+    });
+    useWorkspaceStore.setState({ root: null, virtualFiles: ["/n/a.md"] });
+
+    await useEditorStore.getState().openFile("/n/a.md");
+    await useEditorStore.getState().navigateToFile("/n/b.md");
+
+    await vi.waitFor(() => {
+      expect(useWorkspaceStore.getState().virtualFiles).toEqual(["/n/a.md", "/n/b.md"]);
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("add_virtual_files", { files: ["/n/b.md"] });
+  });
+
+  test("removing a note from the virtual workspace closes its tab", async () => {
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "remove_virtual_file")
+        return { id: "v", name: null, files: ["/n/a.md"], epoch: 10 };
+      if (command === "read_file")
+        return { path: (args as { path: string }).path, content: "x", modified_at: 1 };
+      return undefined;
+    });
+    useWorkspaceStore.setState({ root: null, virtualFiles: ["/n/a.md", "/n/b.md"] });
+    await useEditorStore.getState().openFile("/n/b.md");
+
+    await useWorkspaceStore.getState().removeVirtualFile("/n/b.md");
+
+    expect(tabPaths()).not.toContain("/n/b.md");
+    expect(useWorkspaceStore.getState().virtualFiles).toEqual(["/n/a.md"]);
+  });
+
   test("a folder opened on a virtual workspace window gets its own window", async () => {
     mockedInvoke.mockResolvedValue(undefined);
     useWorkspaceStore.setState({ root: null, virtualFiles: ["/n/a.md"] });

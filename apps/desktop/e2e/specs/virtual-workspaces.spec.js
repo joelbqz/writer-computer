@@ -65,6 +65,53 @@ async function switcherText() {
   return $('button[aria-label="Switch workspace"]').getText();
 }
 
+/** Click the visible rendered wiki link reading `text` (inactive tabs stay
+ *  mounted but hidden). Sent as real mouse events: WebDriver's element click
+ *  doesn't reach CodeMirror's mousedown/click handlers in this harness. */
+async function clickWikiLink(text) {
+  await browser.waitUntil(
+    () =>
+      browser.execute((wanted) => {
+        const link = Array.from(document.querySelectorAll(".cm-wiki-link")).find(
+          (el) => el.textContent === wanted && el.getClientRects().length > 0,
+        );
+        if (!link) return false;
+        const rect = link.getBoundingClientRect();
+        const init = {
+          bubbles: true,
+          cancelable: true,
+          button: 0,
+          clientX: rect.left + 3,
+          clientY: rect.top + rect.height / 2,
+        };
+        link.dispatchEvent(new MouseEvent("mousedown", init));
+        link.dispatchEvent(new MouseEvent("mouseup", init));
+        link.dispatchEvent(new MouseEvent("click", init));
+        return true;
+      }, text),
+    { timeout: 10_000, timeoutMsg: `no visible wiki link "${text}"` },
+  );
+}
+
+/** Put the caret at the end of the visible note and focus it, through the
+ *  DOM selection CodeMirror follows (the view itself isn't reachable from
+ *  the page in a production build). */
+async function caretToEndOfVisibleNote() {
+  await browser.execute(() => {
+    const content = Array.from(document.querySelectorAll(".cm-content")).find(
+      (el) => el.getClientRects().length > 0,
+    );
+    const lines = content?.querySelectorAll(".cm-line");
+    const last = lines?.[lines.length - 1];
+    if (!content || !last) throw new Error("no visible editor");
+    content.focus();
+    const selection = window.getSelection();
+    selection.selectAllChildren(last);
+    selection.collapseToEnd();
+  });
+  await browser.pause(200);
+}
+
 async function tabStripText() {
   return browser.execute(() => document.querySelector("[data-tab-strip]")?.textContent ?? "");
 }
@@ -153,14 +200,24 @@ describe("virtual workspaces", () => {
     deepStrictEqual(await windowSet(), handles);
   });
 
-  it("writer --add joins the most recent virtual workspace", async () => {
+  it("writer --add joins an open virtual workspace instead of opening a window", async () => {
+    // Which one is up to macOS focus order (the window used last), which
+    // `open -a` itself can change; agents that need a specific window use
+    // --add --name, tested below.
     const three = note("agent/three.md", "Three");
     const before = await windowSet();
     openLink("add", [three]);
-    await browser.waitUntil(async () => (await sidebarFiles()).length === 3, {
-      timeout: 5_000,
-      timeoutMsg: `expected three files, got ${JSON.stringify(await sidebarFiles())}`,
-    });
+    await browser.waitUntil(
+      async () => {
+        for (const handle of await browser.getWindowHandles()) {
+          await browser.switchToWindow(handle);
+          if ((await sidebarFiles()).includes("Three")) return true;
+        }
+        return false;
+      },
+      { timeout: 10_000, timeoutMsg: "no virtual workspace took the note" },
+    );
+    strictEqual(await switcherText(), "3 notes");
     deepStrictEqual(await windowSet(), before, "no new window");
   });
 
@@ -193,6 +250,63 @@ describe("virtual workspaces", () => {
     ok(rows.includes("Summaryreview") && rows.includes("Summaryelsewhere"), JSON.stringify(rows));
     ok(rows.includes("Risks"), JSON.stringify(rows));
     await screenshot("04-named-workspace");
+  });
+
+  it("clicking a wiki link opens the note and adds it to the workspace", async () => {
+    note("linked/target-note.md", "Target note");
+    const source = join(base, "linking/source.md");
+    mkdirSync(dirname(source), { recursive: true });
+    writeFileSync(source, "# Source\n\nSee [[target-note]].\n");
+    // A note beside the source, reached without being listed first.
+    writeFileSync(join(base, "linking/beside.md"), "# Beside\n");
+    writeFileSync(join(base, "linking/source2.md"), "# Source two\n\nSee [[beside]].\n");
+    const before = await windowSet();
+    openLink("new", [source, join(base, "linked/target-note.md")], "Links");
+    await browser.switchToWindow(await waitForNewWindow(before));
+
+    await clickWikiLink("target-note");
+    await browser.waitUntil(async () => (await tabStripText()).includes("Target note"), {
+      timeout: 5_000,
+      timeoutMsg: "the wiki link did not open its note",
+    });
+
+    // A link to a note that isn't listed yet adds it to the workspace.
+    openLink("add", [join(base, "linking/source2.md")], "Links");
+    await browser.waitUntil(async () => (await tabStripText()).includes("Source two"), {
+      timeout: 5_000,
+      timeoutMsg: "source2 did not open",
+    });
+    await clickWikiLink("beside");
+    await browser.waitUntil(async () => (await sidebarFiles()).includes("Beside"), {
+      timeout: 5_000,
+      timeoutMsg: `expected Beside in the sidebar, got ${JSON.stringify(await sidebarFiles())}`,
+    });
+    await screenshot("05-wiki-link");
+  });
+
+  it("typing [[ lists every note of the virtual workspace", async () => {
+    await caretToEndOfVisibleNote();
+    // The driver's key actions throw in this harness; insertText goes through
+    // the same input path as typing.
+    await browser.execute(() => {
+      document.execCommand("insertText", false, " ");
+      document.execCommand("insertText", false, "[");
+      document.execCommand("insertText", false, "[");
+    });
+    const expected = (await sidebarFiles()).length;
+    await browser.waitUntil(
+      async () =>
+        (await browser.execute(
+          () => document.querySelectorAll(".cm-tooltip-autocomplete li").length,
+        )) === expected,
+      { timeout: 5_000, timeoutMsg: `expected ${expected} suggestions` },
+    );
+    await screenshot("06-empty-wiki-completion");
+    await browser.execute(() =>
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      ),
+    );
   });
 
   it("a file inside an open folder window becomes a tab there", async () => {

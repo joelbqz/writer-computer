@@ -17,8 +17,9 @@ import {
 } from "@codemirror/autocomplete";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import * as tauri from "@/lib/tauri";
-import { getFileStem } from "@/lib/paths";
-import { getWorkspaceRoot } from "@/hooks/workspace-api";
+import { getFileName, getFileStem, getParentDir } from "@/lib/paths";
+import { getVirtualFiles, getWorkspaceRoot, hasWorkspaceIndex } from "@/hooks/workspace-api";
+import type { SearchResult } from "@/types/fs";
 import * as editorApi from "@/hooks/editor-api";
 import {
   canonicalWikiTarget,
@@ -260,6 +261,22 @@ function wikiLinkDecorations(getFilePath: () => string) {
 // Autocomplete
 // ---------------------------------------------------------------------------
 
+/** A virtual workspace's notes as search results, in sidebar order, shown
+ *  as `folder/name.md` like its search index. */
+function virtualFileResults(files: string[]): SearchResult[] {
+  return files.map((path) => {
+    const filename = getFileName(path);
+    const folder = getFileName(getParentDir(path));
+    return {
+      path,
+      filename,
+      relative_path: folder ? `${folder}/${filename}` : filename,
+      score: 0,
+      match_indices: [],
+    };
+  });
+}
+
 async function wikiLinkCompletions(context: CompletionContext): Promise<CompletionResult | null> {
   const match = context.matchBefore(/\[\[([^\]#^|]*)/);
   if (!match) return null;
@@ -267,15 +284,22 @@ async function wikiLinkCompletions(context: CompletionContext): Promise<Completi
   const queryStart = match.from + 2;
   const query = match.text.slice(2);
 
-  // Stay hidden until the user types at least one non-whitespace character
-  if (!query.trim()) return null;
   if (isInsideCode(context.state, match.from)) return null;
   if (!context.state.selection.main.empty) return null;
+  if (!hasWorkspaceIndex()) return null;
 
-  const workspaceRoot = getWorkspaceRoot();
-  if (!workspaceRoot) return null;
-
-  const results = await tauri.fuzzySearch(query, 20);
+  // An empty `[[` lists every note of a virtual workspace (its whole index
+  // is the notes in the sidebar). A folder workspace stays hidden until the
+  // user types a character: listing a whole vault would be noise.
+  const virtualFiles = getVirtualFiles();
+  let results: SearchResult[];
+  if (query.trim()) {
+    results = await tauri.fuzzySearch(query, 20);
+  } else if (virtualFiles) {
+    results = virtualFileResults(virtualFiles);
+  } else {
+    return null;
+  }
   if (results.length === 0) return null;
 
   const options: Completion[] = results.map((r) => {
@@ -346,12 +370,11 @@ function wikiLinkClickHandler(getFilePath: () => string, isDisposed: () => boole
         event.preventDefault();
         event.stopPropagation();
 
-        const workspaceRoot = getWorkspaceRoot();
-        if (!workspaceRoot) return true;
+        if (!hasWorkspaceIndex()) return true;
 
         void resolveWikiLink(
           rawTarget,
-          workspaceRoot,
+          getWorkspaceRoot(),
           tauri.fuzzySearch,
           tauri.fileExists,
           getFilePath(),

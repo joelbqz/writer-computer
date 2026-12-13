@@ -77,13 +77,17 @@ export function normalizeWikiTarget(raw: string): string {
 /**
  * Resolve a wiki-link target to an internal file path or unresolved.
  *
- * - If the target contains `/`, treat it as a workspace-relative path (without extension).
- * - Otherwise, treat it as a stem lookup across the workspace.
- *   Resolves only when exactly one markdown file matches the stem.
+ * - If the target contains `/`, treat it as a workspace-relative path (without
+ *   extension). With no folder root (a virtual workspace) it is relative to
+ *   the current note.
+ * - Otherwise, treat it as a stem lookup across the workspace's index (a
+ *   virtual workspace indexes its own files). Resolves only when exactly
+ *   one markdown file matches the stem. With no folder root, a note with
+ *   that stem next to the current note is the fallback.
  */
 export async function resolveWikiLink(
   raw: string,
-  workspaceRoot: string,
+  workspaceRoot: string | null,
   fuzzySearch: (query: string, limit?: number) => Promise<SearchResult[]>,
   fileExists: (path: string) => Promise<boolean>,
   currentFilePath?: string | null,
@@ -95,15 +99,20 @@ export async function resolveWikiLink(
   }
   if (!target) return { kind: "unresolved" };
 
-  if (target.includes("/")) {
-    const basePath = normalizePath(`${workspaceRoot.replace(/\/$/, "")}/${target}`);
-    const candidatePaths = MARKDOWN_EXTENSIONS.map((ext) => `${basePath}.${ext}`);
+  const noteDir = currentFilePath ? getParentDir(currentFilePath) : null;
+  const firstExisting = async (base: string): Promise<WikiLinkTarget> => {
+    const candidatePaths = MARKDOWN_EXTENSIONS.map((ext) => `${base}.${ext}`);
     const existence = await Promise.all(candidatePaths.map((path) => fileExists(path)));
     const matchIndex = existence.findIndex(Boolean);
-    if (matchIndex !== -1) {
-      return { kind: "internal", path: candidatePaths[matchIndex] };
-    }
-    return { kind: "unresolved" };
+    return matchIndex === -1
+      ? { kind: "unresolved" }
+      : { kind: "internal", path: candidatePaths[matchIndex] };
+  };
+
+  if (target.includes("/")) {
+    const base = workspaceRoot ?? noteDir;
+    if (!base) return { kind: "unresolved" };
+    return firstExisting(normalizePath(`${base.replace(/\/$/, "")}/${target}`));
   }
 
   // Stem lookup: find all files whose stem matches (case-insensitive)
@@ -113,6 +122,10 @@ export async function resolveWikiLink(
 
   if (exactMatches.length === 1) {
     return { kind: "internal", path: exactMatches[0].path };
+  }
+
+  if (!workspaceRoot && noteDir && exactMatches.length === 0) {
+    return firstExisting(normalizePath(`${noteDir}/${target}`));
   }
 
   return { kind: "unresolved" };

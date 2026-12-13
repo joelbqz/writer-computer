@@ -205,6 +205,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     if (!get().virtualFiles) return;
     const info = await tauri.removeVirtualFile(path);
     set({ virtualFiles: info.files, workspaceEpoch: info.epoch, fileCount: info.files.length });
+    // The sidebar lists every note open in a virtual workspace (see the
+    // subscription below), so a removed note's tabs close with it.
+    useEditorStore.getState().removePathReferences(path);
   },
 
   closeWorkspace: async () => {
@@ -477,6 +480,21 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 }));
 
 // Recent workspaces are hydrated by resolveStartup() via get_startup_state before the first render.
+
+// Single write path keeping a virtual workspace's list in step with its tabs:
+// a note that becomes active in it (followed link, back/forward, a search
+// result) joins the list, so it shows in the sidebar and is watched for
+// outside changes like the rest. Registered unconditionally (no SSR here) so
+// unit tests exercise it.
+useEditorStore.subscribe((state, prev) => {
+  const path = state.activeFilePath;
+  if (!path || path === prev.activeFilePath) return;
+  const { virtualFiles, addVirtualFiles } = useWorkspaceStore.getState();
+  if (!virtualFiles || virtualFiles.includes(path)) return;
+  addVirtualFiles([path]).catch((error: unknown) => {
+    console.error("Failed to add a note to the virtual workspace", error);
+  });
+});
 
 // Save session whenever tabs change (debounced) and on window close
 if (typeof window !== "undefined") {
