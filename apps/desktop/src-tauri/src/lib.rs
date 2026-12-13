@@ -503,6 +503,26 @@ fn handle_single_instance(app: &tauri::AppHandle, argv: Vec<String>) {
     }
 }
 
+/// Remember the main window's size, position and maximized state across
+/// launches (issues #150, #163). The plugin saves on every move/resize and on
+/// exit, and restores when the window is created, while it is still
+/// `visible: false`, so it opens in place with no jump.
+///
+/// Scoped to the main window: secondary windows get random `w-<uuid>` labels
+/// and are scattered by `position_new_window`, so tracking them would only
+/// pile never-reused entries into the state file. `VISIBLE` is left out
+/// because the frontend shows the window once it has hydrated, and restoring
+/// "visible" would show it early. Full screen is left out too: entering a
+/// full-screen Space for a hidden window at launch is not something to do
+/// without the user asking.
+fn window_state_plugin() -> tauri::plugin::TauriPlugin<tauri::Wry> {
+    use tauri_plugin_window_state::StateFlags;
+    tauri_plugin_window_state::Builder::new()
+        .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED)
+        .with_filter(|label| label == MAIN_WINDOW_LABEL)
+        .build()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default()
@@ -512,7 +532,8 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
-        .plugin(tauri_plugin_store::Builder::default().build());
+        .plugin(tauri_plugin_store::Builder::default().build())
+        .plugin(window_state_plugin());
 
     // Embed a W3C WebDriver server when built with `--features e2e` so the
     // local E2E suite can drive the WKWebView via `tauri-webdriver`. Never
