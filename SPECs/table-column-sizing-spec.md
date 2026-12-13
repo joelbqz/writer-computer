@@ -1,4 +1,4 @@
-# Table Column Sizing Spec (Phase A)
+# Table Column Sizing Spec (Phases A and B)
 
 ## Summary
 
@@ -102,10 +102,34 @@ needed; `email:<canonical>` and `createLoginOtpSender` render intact.
   `:---:` computes `center` and `---:` computes `right`.
 - Covered by `apps/desktop/e2e/specs/table-column-sizing.spec.js`.
 
+## Phase B: horizontal scrolling (issue #168)
+
+A table that can't fit in the measure, because it has many columns, overlong
+code chips or a narrowed window, used to spill past the text column, where
+`.cm-scroller`'s `clip-path` cut its right columns off with no way to reach
+them. The table now scrolls on its own and the document stays put:
+
+- `.cm-table-widget` is `overflow-x: auto`. `overflow-y` is pinned to
+  `hidden` so the wrapper never becomes a vertical scroller as well, and a
+  vertical wheel over a table keeps scrolling the note.
+- The widget's `ignoreEvent` returns `true` for a press on the wrapper below
+  its `clientHeight`, which is the horizontal scrollbar when scrollbars take
+  layout space. Chromium dispatches `mousedown` for scrollbar presses; without
+  this, grabbing the scrollbar moved the selection into the table and swapped
+  it for its source. Overlay scrollbars take no layout space and can't be told
+  apart from the wrapper's padding, so this only covers classic scrollbars.
+- Tables stay inside the measure; they don't break out of it into the page
+  margins. The 48ch cell cap from Phase A is unchanged.
+
+Covered by `apps/desktop/tests/table-widget-scroll.test.ts` and checked in the
+playground with the issue's table: a horizontal wheel scrolls the table, a
+vertical wheel over it scrolls the note, dragging a classic scrollbar scrolls
+the table without revealing the source, and a click in a cell still reveals it.
+
 ## Follow-ups
 
-- **Phase B** — wide tables breaking out of the measure / horizontal scrolling.
-  Pending a design decision.
+- Letting wide tables break out of the measure into the page margins (instead
+  of scrolling inside it) is still an option if scrolling proves awkward.
 - `estimateTableWidgetHeight` still assumes one visual line per row, so a
   document of prose-heavy tables grows under the reader on first scroll-through.
   Measured cold on the pathological fixture: 527px total drift with this change
