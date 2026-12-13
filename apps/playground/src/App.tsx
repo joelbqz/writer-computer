@@ -13,6 +13,7 @@ import { headingDecorations } from "@/components/editor-area/heading-decorations
 import { markdownFormatting } from "@/components/editor-area/markdown-formatting";
 import { viewportParsePlugin } from "@/components/editor-area/viewport-parse";
 import { createEditorExtensions } from "@/components/editor-area/editor-extensions";
+import { useSettingsStore } from "@/stores/settings-store";
 import "@/components/editor-area/prosemark-theme.css";
 
 // `?full` mounts the desktop app's complete extension set (tables, math,
@@ -127,6 +128,9 @@ export function App() {
     // Exposed for browser automation: `window.__view.state.doc.toString()`.
     (window as unknown as { __view: EditorView; __EditorView: typeof EditorView }).__view = view;
     (window as unknown as { __EditorView: typeof EditorView }).__EditorView = EditorView;
+    // The app's settings store, for flipping editor settings in `?full` mode:
+    // `__settings.setState(s => ({ settings: { ...s.settings, [key]: value } }))`.
+    (window as unknown as { __settings: typeof useSettingsStore }).__settings = useSettingsStore;
     view.focus();
     return () => view.destroy();
   }, []);

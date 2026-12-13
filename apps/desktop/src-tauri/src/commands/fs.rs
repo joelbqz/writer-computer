@@ -1,5 +1,6 @@
 use crate::error::AppError;
 use crate::ignore::WorkspaceIgnore;
+use crate::markdown::is_markdown_path;
 use crate::state::{AppState, WorkspaceState};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
@@ -171,7 +172,7 @@ fn classify_directory_content(
             continue;
         };
         if file_type.is_file() {
-            if entry_path.extension().and_then(|e| e.to_str()) == Some("md") {
+            if is_markdown_path(&entry_path) {
                 return Ok(DirectoryContent::Markdown);
             }
             content = DirectoryContent::Other;
@@ -291,7 +292,7 @@ pub fn read_directory_impl(
                 });
             }
         } else if file_type.is_file() {
-            let is_markdown = entry_path.extension().and_then(|e| e.to_str()) == Some("md");
+            let is_markdown = is_markdown_path(&entry_path);
             if is_markdown {
                 let title = extract_title(&entry_path);
                 files.push(DirEntry {
@@ -384,11 +385,7 @@ pub async fn write_file(
 }
 
 pub(crate) fn markdown_file_entry(path: &Path) -> Option<DirEntry> {
-    if !path.is_file()
-        || !path
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("md"))
-    {
+    if !path.is_file() || !is_markdown_path(path) {
         return None;
     }
 
@@ -845,6 +842,38 @@ mod tests {
         assert!(!result.iter().any(|entry| entry.name == "empty"));
         for entry in &result {
             assert!(entry.is_dir || entry.is_markdown);
+        }
+    }
+
+    /// Issue #123: a folder holding only MDX notes is shown, with its notes,
+    /// both by the direct scan and once the index is ready.
+    #[test]
+    fn test_read_directory_shows_mdx_notes_and_mdx_only_folders() {
+        let dir = TempDir::new().unwrap();
+        fs::create_dir(dir.path().join("notes")).unwrap();
+        fs::write(dir.path().join("notes").join("example.mdx"), "# Example").unwrap();
+        fs::write(dir.path().join("Page.MDX"), "# Page").unwrap();
+        let root = dir.path().to_string_lossy().to_string();
+
+        let state = WorkspaceState::default();
+        let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (indexed, dirs) = crate::commands::search::index_workspace_impl(dir.path(), cancel);
+        *state.file_index.write() = indexed;
+        *state.dirs_with_markdown.write() = dirs;
+        state.index_ready.store(true, Ordering::Relaxed);
+
+        for listing_state in [None, Some(&state)] {
+            let top = read_directory_impl(&root, listing_state).unwrap();
+            assert!(top.iter().any(|e| e.name == "notes" && e.is_dir));
+            let page = top.iter().find(|e| e.name == "Page.MDX").unwrap();
+            assert!(page.is_markdown);
+            assert_eq!(page.title.as_deref(), Some("Page"));
+
+            let notes_dir = dir.path().join("notes").to_string_lossy().to_string();
+            let notes = read_directory_impl(&notes_dir, listing_state).unwrap();
+            assert_eq!(notes.len(), 1);
+            assert_eq!(notes[0].name, "example.mdx");
+            assert!(notes[0].is_markdown);
         }
     }
 

@@ -17,7 +17,7 @@ To open an Obsidian vault, open the vault's folder. Writer doesn't need anything
 
 ## Open a single note
 
-Open a `.md` or `.markdown` file with Writer, from Finder, by dragging it onto Writer, or with `writer note.md`, and it opens in a window of its own with just that note: tabs, search and Preferences work as usual, and the sidebar (closed to start with) lists the note. Notes you open from Finder or drag onto that window afterwards join it, so the sidebar lists everything you opened. A note that belongs to a folder you already have open in Writer opens as a tab in that folder's window instead.
+Open a `.md`, `.markdown` or `.mdx` file with Writer, from Finder, by dragging it onto Writer, or with `writer note.md`, and it opens in a window of its own with just that note: tabs, search and Preferences work as usual, and the sidebar (closed to start with) lists the note. Notes you open from Finder or drag onto that window afterwards join it, so the sidebar lists everything you opened. A note that belongs to a folder you already have open in Writer opens as a tab in that folder's window instead.
 
 `writer a.md b.md c.md` opens the notes together in a new window, and `writer --add d.md` adds a note to the window you used last. This is handy for scripts and AI agents that want to show you a set of files.
 
@@ -25,6 +25,7 @@ To see the rest of the folder a note lives in, run **Open Note's Folder** from t
 
 ## What Writer does with your files
 
+- **Treats `.md`, `.markdown` and `.mdx` files as notes.** They show up in the sidebar and search like any other note. In an MDX file you edit the source; its JSX components aren't rendered.
 - **Saves plain markdown in place.** Writer doesn't convert, rename or move your files, and keeps its settings and session in its own app data folder, not in your notes folder.
 - **Pasted images go next to the note.** Pasting an image into `note.md` saves it in a `note-assets` folder beside the note and inserts a standard markdown image link, so the image shows up in other apps too. Pasted images can be up to 5 MB.
 - **Picks up changes made elsewhere.** Files you create, rename, edit or delete outside Writer, in Obsidian, another editor or with `git pull`, show up in the sidebar, and open notes reload with the new content.

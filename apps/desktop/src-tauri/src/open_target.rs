@@ -101,7 +101,7 @@ fn classify(path: &Path) -> Result<PendingOpenPayload, OpenTargetError> {
         ));
     }
 
-    if metadata.is_file() && is_markdown(path) {
+    if metadata.is_file() && crate::markdown::is_markdown_path(path) {
         let canonical_file = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         return Ok(PendingOpenPayload {
             file: Some(canonical_file.to_string_lossy().to_string()),
@@ -143,11 +143,6 @@ fn is_too_broad(dir: &Path, home: Option<&Path>) -> bool {
         || dir == Path::new("/Users")
 }
 
-fn is_markdown(path: &Path) -> bool {
-    path.extension()
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("md") || ext.eq_ignore_ascii_case("markdown"))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -183,9 +178,9 @@ mod tests {
     }
 
     #[test]
-    fn markdown_extension_matches_both_md_and_markdown_case_insensitively() {
+    fn markdown_extensions_resolve_case_insensitively() {
         let dir = tempdir().unwrap();
-        for name in ["a.md", "b.MD", "c.markdown", "d.MARKDOWN"] {
+        for name in ["a.md", "b.MD", "c.markdown", "d.MARKDOWN", "e.mdx", "f.MDX"] {
             let path = dir.path().join(name);
             fs::write(&path, "").unwrap();
             let payload = validate_and_resolve(&path).unwrap();

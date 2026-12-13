@@ -23,7 +23,7 @@ Markdown files given together open as one virtual workspace: a window whose
 sidebar lists exactly those files. Each folder opens as its own workspace.
 
 Arguments:
-  PATH              Directory or .md/.markdown file to open. If omitted,
+  PATH              Directory or .md/.markdown/.mdx file to open. If omitted,
                     Writer launches with no target.
 
 Options:

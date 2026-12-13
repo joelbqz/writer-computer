@@ -5,11 +5,36 @@ import {
   getFileName,
   getFileStem,
   getRelativePath,
+  isMarkdownPath,
   normalizeLocalMarkdownDestination,
   normalizeMarkdownDestination,
   normalizePath,
   resolveLinkTarget,
+  stripMarkdownExtension,
 } from "../src/lib/paths";
+
+describe("isMarkdownPath", () => {
+  test("accepts md, markdown and mdx in any case", () => {
+    for (const path of ["a.md", "b.MD", "c.markdown", "docs/d.mdx", "e.MDX"]) {
+      expect(isMarkdownPath(path)).toBe(true);
+    }
+  });
+
+  test("rejects other files", () => {
+    for (const path of ["a.txt", "b.mdxx", "c.md.bak", "md", ".md", "dir.md/file"]) {
+      expect(isMarkdownPath(path)).toBe(false);
+    }
+  });
+});
+
+describe("stripMarkdownExtension", () => {
+  test("drops a markdown extension and keeps anything else", () => {
+    expect(stripMarkdownExtension("docs/Page.mdx")).toBe("docs/Page");
+    expect(stripMarkdownExtension("Notes.Markdown")).toBe("Notes");
+    expect(stripMarkdownExtension("image.png")).toBe("image.png");
+    expect(stripMarkdownExtension("Roadmap")).toBe("Roadmap");
+  });
+});
 
 describe("getFileExtension", () => {
   test("returns extension for normal files", async () => {
@@ -189,6 +214,24 @@ describe("resolveLinkTarget", () => {
       kind: "external-url",
       url: "https://example.com/docs",
     });
+  });
+
+  test("treats .mdx links as internal notes", async () => {
+    expect(await resolveLinkTarget("./page.mdx", "/vault/docs/start.md", "/vault")).toEqual({
+      kind: "internal",
+      path: "/vault/docs/page.mdx",
+    });
+  });
+
+  test("probes .mdx and index.mdx for extensionless links", async () => {
+    const fileExists = (path: string) =>
+      path === "/vault/docs/intro.mdx" || path === "/vault/docs/api/index.mdx";
+    expect(
+      await resolveLinkTarget("./intro", "/vault/docs/start.md", "/vault", fileExists),
+    ).toEqual({ kind: "internal", path: "/vault/docs/intro.mdx" });
+    expect(await resolveLinkTarget("./api/", "/vault/docs/start.md", "/vault", fileExists)).toEqual(
+      { kind: "internal", path: "/vault/docs/api/index.mdx" },
+    );
   });
 
   test("keeps non-markdown files external", async () => {

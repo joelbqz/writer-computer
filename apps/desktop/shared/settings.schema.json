@@ -55,6 +55,14 @@
       "default": 2
     },
     {
+      "key": "editor.wrap-code-blocks",
+      "label": "Wrap Code Blocks",
+      "description": "Wrap long lines in code blocks and frontmatter onto the next line instead of scrolling them sideways",
+      "category": "Editor",
+      "type": "boolean",
+      "default": false
+    },
+    {
       "key": "statusbar.show-words",
       "label": "Words",
       "description": "Show the word count in the status bar",

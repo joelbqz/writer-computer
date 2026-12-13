@@ -29,7 +29,7 @@ A GitHub-style table renders as a table when the cursor is elsewhere:
 
 ## Code
 
-Fenced code blocks are highlighted by language: name the language after the opening fence, such as ` ```python ` or ` ```rust `. The fences are hidden until the cursor is in the block. Long lines don't wrap: a wide block scrolls sideways on its own, with a thin scrollbar along its bottom, and follows the cursor as you type.
+Fenced code blocks are highlighted by language: name the language after the opening fence, such as ` ```python ` or ` ```rust `. The fences are hidden until the cursor is in the block. Long lines don't wrap: a wide block scrolls sideways on its own, with a thin scrollbar along its bottom, and follows the cursor as you type. To wrap them onto the next line instead, turn on **Editor → Wrap Code Blocks** in Preferences (⌘,).
 
 Inline code, written between backticks, is shown in the code font; ⌘E wraps the selection in backticks. Choose the code font in Preferences under **Typography → Code font** ([Customize the look](/docs/customize-the-look/)).
 

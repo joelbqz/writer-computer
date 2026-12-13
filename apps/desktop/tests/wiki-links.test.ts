@@ -30,6 +30,11 @@ describe("normalizeWikiTarget", () => {
     expect(normalizeWikiTarget("Roadmap.markdown")).toBe("Roadmap");
   });
 
+  test("strips .mdx extension", () => {
+    expect(normalizeWikiTarget("Roadmap.mdx")).toBe("Roadmap");
+    expect(normalizeWikiTarget("docs/Roadmap.MDX")).toBe("docs/Roadmap");
+  });
+
   test("strips extension case-insensitively", () => {
     expect(normalizeWikiTarget("Roadmap.MD")).toBe("Roadmap");
     expect(normalizeWikiTarget("Roadmap.Markdown")).toBe("Roadmap");
@@ -195,6 +200,14 @@ describe("resolveWikiLink", () => {
 
     const result = await resolveWikiLink("Notes.markdown", "/vault", fuzzySearch, fileExists);
     expect(result).toEqual({ kind: "internal", path: "/vault/Notes.md" });
+  });
+
+  test("resolves a path target to an .mdx file", async () => {
+    const fuzzySearch = vi.fn();
+    const fileExists = vi.fn(async (path: string) => path === "/vault/docs/Intro.mdx");
+
+    const result = await resolveWikiLink("docs/Intro", "/vault", fuzzySearch, fileExists);
+    expect(result).toEqual({ kind: "internal", path: "/vault/docs/Intro.mdx" });
   });
 
   test("returns unresolved for empty target", async () => {
