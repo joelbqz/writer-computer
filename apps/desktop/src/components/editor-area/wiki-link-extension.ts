@@ -29,7 +29,7 @@ import {
 } from "@/lib/wiki-links";
 import { attachStableImageHeight } from "@/lib/prosemark-core/fold/image";
 import { getEffectiveSelectionRanges } from "./drag-selection-gate";
-import { renderedRanges, renderedRangesChanged } from "@/lib/prosemark-core/utils";
+import { readOnlyChanged, renderedRanges, renderedRangesChanged } from "@/lib/prosemark-core/utils";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -247,7 +247,12 @@ function wikiLinkDecorations(getFilePath: () => string) {
       }
 
       update(update: ViewUpdate) {
-        if (update.docChanged || renderedRangesChanged(update) || update.selectionSet) {
+        if (
+          update.docChanged ||
+          renderedRangesChanged(update) ||
+          update.selectionSet ||
+          readOnlyChanged(update.startState, update.state)
+        ) {
           this.decorations = buildDecorations(update.view, getFilePath);
         }
       }

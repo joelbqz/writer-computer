@@ -14,4 +14,4 @@ export * from "./links";
 
 export * from "./basicSetup";
 
-export { eventHandlersWithClass } from "./utils";
+export { eventHandlersWithClass, readOnlyChanged, unfurlSelectionRanges } from "./utils";

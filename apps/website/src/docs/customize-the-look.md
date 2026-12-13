@@ -52,4 +52,4 @@ In the **Editor** section:
 ## Sidebar and status bar
 
 - **Appearance → Sidebar File Label** shows each note's title or its filename in the sidebar. See [The sidebar](/docs/sidebar/) for the rest of its settings.
-- **Status Bar** turns the **Words**, **Characters** and **Paragraphs** counts on or off. You can also right-click the status bar to choose.
+- **Status Bar** turns the **Words**, **Characters** and **Paragraphs** counts on or off. You can also choose from the **⋯** button at the end of the status bar, or by right-clicking it.

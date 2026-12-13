@@ -26,12 +26,15 @@ class MermaidWidget extends WidgetType {
   constructor(
     readonly body: string,
     readonly fenceText: string,
+    // Reading mode drops the canvas's Edit-code panel. Part of identity so
+    // toggling it rebuilds the canvas with or without the panel.
+    readonly readOnly: boolean,
   ) {
     super();
   }
 
   eq(other: MermaidWidget): boolean {
-    return this.fenceText === other.fenceText;
+    return this.fenceText === other.fenceText && this.readOnly === other.readOnly;
   }
 
   // Fixed height regardless of diagram size, so the heightmap settles on a
@@ -44,6 +47,7 @@ class MermaidWidget extends WidgetType {
     const wrapper = document.createElement("div");
     wrapper.className = "cm-mermaid-widget";
     wrapper.contentEditable = "false";
+    wrapper.dataset.readOnly = String(this.readOnly);
 
     const host = document.createElement("div");
     host.className = "cm-mermaid-canvas";
@@ -52,7 +56,9 @@ class MermaidWidget extends WidgetType {
 
     const ariaLabel = `Mermaid diagram: ${this.body.split("\n")[0]}`;
     const onExpand = () => openMermaidFullscreen(this.body, ariaLabel);
-    const onSourceChange = (next: string) => writeFenceText(view, host, next);
+    const onSourceChange = this.readOnly
+      ? undefined
+      : (next: string) => writeFenceText(view, host, next);
 
     // Synchronous render. Pele is sync and the SVG cache makes repeat calls
     // O(map lookup), so the wrapper paints with its final SVG in the same
@@ -76,6 +82,9 @@ class MermaidWidget extends WidgetType {
   updateDOM(dom: HTMLElement, _view: EditorView): boolean {
     const handle = widgetHandles.get(dom);
     if (!handle) return false;
+    // The Edit-code panel is mounted once, so a reading-mode toggle needs a
+    // fresh canvas rather than a source update.
+    if (dom.dataset.readOnly !== String(this.readOnly)) return false;
     handle.updateSource(renderMermaid(this.body), this.fenceText);
     return true;
   }
@@ -184,7 +193,7 @@ const mermaidFoldExtension = foldableSyntaxFacet.of({
     if (!body) return undefined;
 
     const fenceText = state.doc.sliceString(node.from, node.to);
-    const widget = new MermaidWidget(body, fenceText);
+    const widget = new MermaidWidget(body, fenceText, state.readOnly);
     // Always replace the entire fence with the rendered canvas. Editing
     // happens inside the canvas (a nested editor panel), not by exposing
     // the underlying markdown via selection — so there's no preview/edit

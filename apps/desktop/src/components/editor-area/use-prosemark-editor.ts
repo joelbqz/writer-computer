@@ -5,10 +5,12 @@ import { history } from "@codemirror/commands";
 import { closeEditorSearch } from "./editor-search-store";
 import { findOuterScroller, scrollPosToSafeTop } from "./editor-scroll";
 import { createEditorExtensions } from "./editor-extensions";
+import { readOnlyModeExtensions } from "./read-only-mode";
 import { findHeadingBySlug } from "./link-navigation";
 import { advanceViewportParse } from "./viewport-parse";
 import * as editorApi from "@/hooks/editor-api";
 import { useReloadVersion } from "@/hooks/use-tabs";
+import { useBooleanSetting } from "@/hooks/use-settings";
 import { getFileName } from "@/lib/paths";
 import { consumePendingAnchor } from "@/lib/pending-anchor";
 import { logTimeline, mark } from "@/lib/startup-metrics";
@@ -65,6 +67,12 @@ export function useProsemarkEditor(
   const prevReloadVersionRef = useRef<number>(0);
   const historyCompartmentRef = useRef<Compartment | null>(null);
   if (!historyCompartmentRef.current) historyCompartmentRef.current = new Compartment();
+  const readOnlyCompartmentRef = useRef<Compartment | null>(null);
+  if (!readOnlyCompartmentRef.current) readOnlyCompartmentRef.current = new Compartment();
+
+  const readOnly = useBooleanSetting("editor.read-only", false);
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
 
   const reloadVersion = useReloadVersion(filePath);
 
@@ -106,6 +114,8 @@ export function useProsemarkEditor(
           () => filePathRef.current,
           () => disposedRef.current,
           historyCompartmentRef.current!,
+          readOnlyCompartmentRef.current!,
+          readOnlyRef.current,
         ),
       }),
     });
@@ -135,6 +145,18 @@ export function useProsemarkEditor(
 
     if (autoFocusRef.current) view.focus();
   }, []);
+
+  // Apply the reading-mode setting to the live view. The view is created with
+  // the current value, so this only acts on a change.
+  // Syncs the external CodeMirror EditorView to the setting; there is no DOM handler to host it.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || disposedRef.current) return;
+    if (view.state.readOnly === readOnly) return;
+    view.dispatch({
+      effects: readOnlyCompartmentRef.current!.reconfigure(readOnlyModeExtensions(readOnly)),
+    });
+  }, [readOnly]);
 
   // Detect path or reload-version changes and swap the document in place.
   // Syncs the external CodeMirror EditorView to filePath/reloadVersion changes (tab switch / external reload); there is no DOM handler to host it.

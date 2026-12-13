@@ -28,6 +28,7 @@ import {
   useOpenTabs,
 } from "@/hooks/use-tabs";
 import { useTheme } from "@/hooks/use-theme";
+import { useBooleanSetting, useSetSetting } from "@/hooks/use-settings";
 import { resetZoom, zoomIn, zoomOut } from "@/hooks/zoom-api";
 import { useFuzzySearch } from "./use-fuzzy-search";
 import { useGlobalRecentFiles } from "@/hooks/use-global-recent-files";
@@ -75,6 +76,8 @@ export function CommandPalette() {
   const search = useCommandPaletteSearch();
   const setSearch = useSetCommandPaletteSearch();
   const { toggleSidebar } = useSidebar();
+  const readOnly = useBooleanSetting("editor.read-only", false);
+  const setSetting = useSetSetting();
   const { root, isIndexing, openWorkspace } = useWorkspace();
   const closeWorkspace = useCloseWorkspace();
   const openFile = useOpenFile();
@@ -227,6 +230,15 @@ export function CommandPalette() {
       description: "Command",
       run: () => {
         closeWorkspace();
+        close();
+      },
+    },
+    {
+      id: "toggle-read-only",
+      label: readOnly ? "Turn Off Read-only Mode" : "Turn On Read-only Mode",
+      description: "Command",
+      run: () => {
+        void setSetting("editor.read-only", !readOnly);
         close();
       },
     },

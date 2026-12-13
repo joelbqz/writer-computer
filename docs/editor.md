@@ -159,6 +159,16 @@ Rules:
 - Syntax highlighting comes from `@codemirror/language`'s tree highlighter, which also only covers `visibleRanges` and takes no configuration. `offscreenSelectionHighlightExtension` runs the same `highlightTree` walk over the off-viewport selection lines with the state's highlighters (`highlightingFor`), so heading font sizes and code fonts apply there too. Height-relevant styling can stay in `HighlightStyle`s because of it; don't move styles to line classes to work around the highlighter.
 - `codeFenceScroll.ts` still reads `view.visibleRanges` on purpose: it measures the horizontal scroll of visible code blocks and does not affect height.
 
+## Reading mode: selection-driven reveals read `unfurlSelectionRanges`
+
+Reading mode (the `editor.read-only` setting, toggled from the ⋯ menu in the note's footer, issue #158) keeps every mark hidden and every widget rendered wherever the caret goes. It is `EditorState.readOnly`, set by `readOnlyModeExtension` (`read-only-mode.ts`) inside a compartment that `useProsemarkEditor` reconfigures when the setting changes.
+
+Rules:
+
+- Anything that reveals source because the selection touches it reads its ranges through `unfurlSelectionRanges(state)` (`prosemark-core/utils.ts`), which is empty when the state is read-only. The hide and fold StateFields, the image URL check and `getEffectiveSelectionRanges` (wiki links) already do. Reading `state.selection.ranges` directly in a new reveal brings the source back in reading mode.
+- Selection-driven decorations rebuild on `readOnlyChanged(startState, state)` as well as on selection changes: toggling the compartment changes no selection, so without it the decorations stay in their old shape until the caret moves. The hide and fold fields check it before the drag freeze.
+- `readOnly` alone only stops CodeMirror's own input paths. Handlers that dispatch edits themselves (checkbox clicks, list and formatting keymaps) are caught by the mode's transaction filter, which drops any doc change not tagged `writer.*` (tab swaps and external reloads must still land). Handlers with side effects before the dispatch (image paste writes a file) check `view.state.readOnly` first. Widgets with their own editors take the flag in their identity and drop the editor, as `MermaidWidget` does.
+
 ## Tree-derived StateFields go stale in unparsed regions
 
 `syntaxTree(state)` returns a frozen snapshot committed at the last `LanguageState` flip — not the live parse context. `ensureSyntaxTree` advances the live context and returns the fresh tree, but `syntaxTree(state)` keeps returning the old one until some later transaction commits a new `LanguageState` (`forceParsing` = `ensureSyntaxTree` + that dispatch). Lezer's background worker fills the tree in `requestIdleCallback` slices, which starve during continuous scrolling and are budget-capped on long documents.
@@ -232,5 +242,5 @@ A `transactionFilter` returning `[tr, { selection }]` adds a spec whose position
 - `prosemark-core/links.ts` — `linkUrlAt` / `rawUrlAt`, the one place that resolves a link destination from a document position.
 - `prosemark-core/imageSrc.ts` — `imageSrcResolverFacet` / `resolveImageSrc`; widgets resolve `<img src>` in `toDOM` (Writer provides the facet from `image-src-resolver.ts`), so no DOM observer rewrites images after insertion.
 - `editor-scroll.ts` — `findOuterScroller` / `scrollPosToSafeTop`, the one place that scrolls the ancestor container to a document position.
-- `editor-extensions.ts` — `createEditorExtensions`, the one place the extension list is assembled. Pieces: `editor-search-extensions.ts` (hidden search panel, `EditorView.scrollHandler` for the ancestor-scroller case, Mod-f / Mod-g / Escape), `link-navigation.ts` (click-to-follow, `followLink`), `editor-clipboard.ts` (image + frontmatter paste), `editor-body-menu.ts` (right-click menu), `viewport-parse.ts`. `use-prosemark-editor.ts` only mounts, swaps, and disposes the view.
+- `editor-extensions.ts` — `createEditorExtensions`, the one place the extension list is assembled. Pieces: `editor-search-extensions.ts` (hidden search panel, `EditorView.scrollHandler` for the ancestor-scroller case, Mod-f / Mod-g / Escape), `link-navigation.ts` (click-to-follow, `followLink`), `editor-clipboard.ts` (image + frontmatter paste), `editor-body-menu.ts` (right-click menu), `viewport-parse.ts`. `use-prosemark-editor.ts` only mounts, swaps, and disposes the view, and applies the reading-mode setting (`read-only-mode.ts`).
 - `node_modules/@prosemark/core/dist/main.js:30` — `selectionTouchesRange` semantics.

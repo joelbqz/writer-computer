@@ -13,6 +13,7 @@ import { headingDecorations } from "@/components/editor-area/heading-decorations
 import { markdownFormatting } from "@/components/editor-area/markdown-formatting";
 import { viewportParsePlugin } from "@/components/editor-area/viewport-parse";
 import { createEditorExtensions } from "@/components/editor-area/editor-extensions";
+import { readOnlyModeExtensions } from "@/components/editor-area/read-only-mode";
 import { useSettingsStore } from "@/stores/settings-store";
 import "@/components/editor-area/prosemark-theme.css";
 
@@ -21,6 +22,11 @@ import "@/components/editor-area/prosemark-theme.css";
 // subset; its Tauri-backed actions (link opening, native clipboard menu,
 // image file URLs) fail when triggered, but editing and rendering work.
 const FULL = new URLSearchParams(location.search).has("full");
+
+// `?full&readonly` starts in reading mode (`editor.read-only`). Flip it live
+// with `window.__setReadOnly(true | false)`.
+const READ_ONLY = new URLSearchParams(location.search).has("readonly");
+const readOnlyCompartment = new Compartment();
 
 // `?dark` renders with the app's dark theme tokens. Flip it live with
 // `document.documentElement.dataset.theme = "light" | "dark"`.
@@ -46,6 +52,8 @@ function editorExtensions(): Extension[] {
       () => "/playground/note.md",
       () => false,
       new Compartment(),
+      readOnlyCompartment,
+      READ_ONLY,
     );
   }
   return [
@@ -128,6 +136,8 @@ export function App() {
     // Exposed for browser automation: `window.__view.state.doc.toString()`.
     (window as unknown as { __view: EditorView; __EditorView: typeof EditorView }).__view = view;
     (window as unknown as { __EditorView: typeof EditorView }).__EditorView = EditorView;
+    (window as unknown as { __setReadOnly: (on: boolean) => void }).__setReadOnly = (on) =>
+      view.dispatch({ effects: readOnlyCompartment.reconfigure(readOnlyModeExtensions(on)) });
     // The app's settings store, for flipping editor settings in `?full` mode:
     // `__settings.setState(s => ({ settings: { ...s.settings, [key]: value } }))`.
     (window as unknown as { __settings: typeof useSettingsStore }).__settings = useSettingsStore;
