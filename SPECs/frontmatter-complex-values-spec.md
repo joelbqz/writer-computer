@@ -13,19 +13,21 @@ Editing one property rewrites the whole frontmatter block, so every other proper
 back the same data it was read with. Each property gets the first kind that holds its value
 exactly (`entryFor` in `apps/desktop/src/lib/yaml-entries.ts`, the one place that decides it):
 
-| Kind        | Holds                                                               | Control                                  | Saved as                                         |
-| ----------- | ------------------------------------------------------------------- | ---------------------------------------- | ------------------------------------------------ |
-| `text`      | null, or a string/number/boolean that saves back unchanged as text  | one-line input                           | coerced: `true`, `42`; empty → `null`            |
-| `multiline` | any other string: line breaks, or text that would coerce (`"007"`)  | textarea that grows with wrapped lines   | the string verbatim (a `\|` block if multi-line) |
-| `list`      | an array whose items are all `text` values                          | editable chips + "add item" input        | YAML list, each item coerced like `text`         |
-| `yaml`      | anything else: objects, lists of objects, lists with `null`/`"007"` | monospace textarea with the value's YAML | the parsed structure                             |
+| Kind        | Holds                                                               | Control                                | Saved as                                         |
+| ----------- | ------------------------------------------------------------------- | -------------------------------------- | ------------------------------------------------ |
+| `text`      | null, or a string/number/boolean that saves back unchanged as text  | one-line input                         | coerced: `true`, `42`; empty → `null`            |
+| `multiline` | any other string: line breaks, or text that would coerce (`"007"`)  | textarea that grows with wrapped lines | the string verbatim (a `\|` block if multi-line) |
+| `list`      | an array whose items are all `text` values                          | editable chips + "add item" input      | YAML list, each item coerced like `text`         |
+| `yaml`      | anything else: objects, lists of objects, lists with `null`/`"007"` | textarea with the value's YAML         | the parsed structure                             |
 
 So `tags: ["007", "1.10"]` opens as an Object row showing that YAML, not as chips that would
 save `[7, 1.1]`; `a: "true"` opens as Multiline text, not as text that would save `true`.
 
 ## Type selector
 
-A type button left of each key shows the row's kind as an icon (Hugeicons, 14px). The registry
+A type button in the left gutter, outside the row, shows the row's kind as an icon (Hugeicons, 13px).
+It is hidden at rest and appears while the row is hovered or being edited (or the button has
+keyboard focus), so a resting panel shows only keys and values, aligned with the note text. The registry
 is `FRONTMATTER_KINDS` in `components/editor-area/frontmatter-type-menu.ts`, typed as a
 `Record` over every kind, so a new kind does not compile until it has a label and icon.
 
@@ -43,6 +45,15 @@ without changing the saved data:
 After a change, focus moves to the new value control. The button keeps focus in the key input
 on click, so a new row whose key is still empty is not removed when the menu opens.
 
+## Look
+
+The panel stays quiet: every control uses the UI font (no monospace, Object rows included) at
+13px. Textareas use a 1.45 line height, pulled up 2px so their first line sits on the key's
+baseline. List items are small chips sized to their text, with a faint × that brightens on
+hover. With items present, the "add item" input takes no width until the row is being edited,
+so a resting list never leaves an empty line; a click on the list's empty space focuses it.
+An invalid Object row shows its message in muted text, not a red outline.
+
 ## Editing
 
 - Enter on the last property's one-line value adds a property. In a textarea, Enter adds a line.
@@ -52,8 +63,8 @@ on click, so a new row whose key is still empty is not removed when the menu ope
   emptied chip is removed when it loses focus, and Backspace in it moves focus back one chip;
   × on a chip removes that item.
 - A `|` block's final line break is kept on save but not shown as an empty last line.
-- An Object textarea whose YAML does not parse shows "Invalid YAML, not saved. The file keeps
-  the last valid value." (linked with `aria-errormessage`). The row saves its last valid YAML
+- An Object textarea whose YAML does not parse shows "Not valid YAML yet. The file keeps the
+  last valid value." (linked with `aria-errormessage`). The row saves its last valid YAML
   (`lastValid`); every other row keeps saving normally.
 
 ## Not changed

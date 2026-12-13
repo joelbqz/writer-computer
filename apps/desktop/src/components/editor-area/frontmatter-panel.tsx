@@ -12,12 +12,13 @@ import { useFrontmatterEntries } from "./use-frontmatter-entries";
 import { FRONTMATTER_KINDS, showFrontmatterTypeMenu } from "./frontmatter-type-menu";
 import { isEmptyEntry, isValidYaml, type YamlEntry, type YamlEntryKind } from "@/lib/yaml-entries";
 
-const VALUE_CLASS =
-  "min-w-0 flex-1 bg-transparent text-[13px] leading-[1.15] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] placeholder:opacity-70";
+const VALUE_BASE =
+  "min-w-0 flex-1 bg-transparent text-[13px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)]";
+const VALUE_CLASS = `${VALUE_BASE} leading-[1.15] placeholder:opacity-70`;
 
-function RemoveIcon() {
+function RemoveIcon({ size = 10 }: { size?: number }) {
   return (
-    <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
+    <svg width={size} height={size} viewBox="0 0 10 10" fill="none">
       <path d="M2 2l6 6M8 2l-6 6" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
     </svg>
   );
@@ -53,6 +54,7 @@ interface ListValueProps {
 function ListValue({ name, items, onChange, onBlur }: ListValueProps) {
   const [draft, setDraft] = useState("");
   const containerRef = useRef<HTMLDivElement>(null);
+  const draftRef = useRef<HTMLInputElement>(null);
 
   const handleDraftKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
     if (e.key === "Enter" && draft.trim() !== "") {
@@ -90,35 +92,49 @@ function ListValue({ name, items, onChange, onBlur }: ListValueProps) {
   };
 
   return (
-    <div ref={containerRef} className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+    <div
+      ref={containerRef}
+      onMouseDown={(e) => {
+        if (e.target !== e.currentTarget) return;
+        e.preventDefault();
+        draftRef.current?.focus();
+      }}
+      className="flex min-w-0 flex-1 cursor-text flex-wrap items-center gap-1.5"
+    >
       {items.map((item, i) => (
         <span
           key={i}
-          className="inline-flex items-center gap-1 rounded-md bg-[var(--surface-input)] px-1.5 py-0.5"
+          className="group/chip inline-flex items-center gap-0.5 rounded-[5px] bg-[var(--surface-subtle)] py-px pl-1.5 pr-0.5"
         >
-          <input
-            type="text"
-            aria-label={`${name} item ${i + 1}`}
-            value={item}
-            size={Math.max(item.length, 1)}
-            onChange={(e) => onChange(items.map((it, j) => (j === i ? e.target.value : it)))}
-            onKeyDown={(e) => handleChipKeyDown(e, i)}
-            onBlur={(e) => handleChipBlur(e, i)}
-            spellCheck={false}
-            className="bg-transparent text-[13px] leading-[1.15] text-[var(--text-primary)] outline-none"
-          />
+          {/* The hidden copy of the text sizes the input to its content. */}
+          <span className="relative inline-block text-[13px] leading-[1.15]">
+            <span aria-hidden className="invisible whitespace-pre">
+              {item || " "}
+            </span>
+            <input
+              type="text"
+              aria-label={`${name} item ${i + 1}`}
+              value={item}
+              onChange={(e) => onChange(items.map((it, j) => (j === i ? e.target.value : it)))}
+              onKeyDown={(e) => handleChipKeyDown(e, i)}
+              onBlur={(e) => handleChipBlur(e, i)}
+              spellCheck={false}
+              className="absolute inset-0 w-full bg-transparent text-[var(--text-primary)] outline-none"
+            />
+          </span>
           <button
             type="button"
             onClick={() => onChange(items.filter((_, j) => j !== i))}
             aria-label={`Remove ${name} item ${i + 1}`}
-            className="flex h-4 w-4 items-center justify-center rounded text-[var(--text-icon-muted)] hover:text-[var(--text-primary)]"
+            className="flex h-3.5 w-3.5 items-center justify-center rounded text-[var(--text-icon-muted)] opacity-50 transition-opacity hover:text-[var(--text-primary)] hover:opacity-100 group-hover/chip:opacity-100"
             tabIndex={-1}
           >
-            <RemoveIcon />
+            <RemoveIcon size={8} />
           </button>
         </span>
       ))}
       <input
+        ref={draftRef}
         data-field="value"
         type="text"
         aria-label={`Add ${name} item`}
@@ -128,7 +144,13 @@ function ListValue({ name, items, onChange, onBlur }: ListValueProps) {
         onBlur={handleDraftBlur}
         placeholder="add item"
         spellCheck={false}
-        className={`${VALUE_CLASS} min-w-[5rem]`}
+        // With items, the input takes no space until the row is being edited, so it
+        // never wraps onto an empty line of its own.
+        className={`${VALUE_BASE} leading-[1.15] placeholder:opacity-70 ${
+          items.length > 0 && draft === ""
+            ? "w-0 flex-none group-focus-within:w-auto group-focus-within:min-w-[5rem] group-focus-within:flex-1"
+            : "min-w-[5rem]"
+        }`}
       />
     </div>
   );
@@ -201,36 +223,34 @@ function FrontmatterRow({
   return (
     <div
       ref={rowRef}
-      className="group -mx-3 flex items-start gap-4 rounded-lg px-3 py-1.5 focus-within:bg-[var(--surface-subtle)]"
+      className="group relative -mx-3 flex items-start gap-4 rounded-lg px-3 py-1.5 focus-within:bg-[var(--surface-subtle)]"
     >
-      <div className="flex w-[clamp(6.25rem,28%,10.25rem)] shrink-0 items-center gap-1.5">
-        <button
-          type="button"
-          aria-label={`${name} type: ${kindInfo.label}`}
-          aria-haspopup="menu"
-          title={kindInfo.label}
-          // WebKit does not focus a clicked button, so the key input's blur would
-          // see no relatedTarget and reap a row whose key is still empty.
-          onMouseDown={(e) => e.preventDefault()}
-          onClick={openTypeMenu}
-          className="flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--text-icon-muted)] hover:text-[var(--text-primary)]"
-        >
-          <HugeiconsIcon icon={kindInfo.icon} size={14} strokeWidth={1.8} color="currentColor" />
-        </button>
-        <input
-          data-field="key"
-          type="text"
-          aria-label="Property name"
-          value={entry.key}
-          onChange={(e) => onUpdate(index, "key", e.target.value)}
-          onKeyDown={(e) => onKeyDown(e, index, "key")}
-          onBlur={handleBlur}
-          ref={isPlaceholder ? focusOnMount : undefined}
-          placeholder="key"
-          spellCheck={false}
-          className="min-w-0 flex-1 bg-transparent text-[13px] leading-[1.15] text-[var(--text-muted)] outline-none placeholder:text-[var(--text-muted)] placeholder:opacity-70"
-        />
-      </div>
+      <button
+        type="button"
+        aria-label={`${name} type: ${kindInfo.label}`}
+        aria-haspopup="menu"
+        title={kindInfo.label}
+        // WebKit does not focus a clicked button, so the key input's blur would
+        // see no relatedTarget and reap a row whose key is still empty.
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={openTypeMenu}
+        className="absolute right-full top-[5px] mr-1 flex h-[17px] w-[17px] items-center justify-center rounded text-[var(--text-icon-muted)] opacity-0 transition-opacity hover:text-[var(--text-primary)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100"
+      >
+        <HugeiconsIcon icon={kindInfo.icon} size={13} strokeWidth={1.6} color="currentColor" />
+      </button>
+      <input
+        data-field="key"
+        type="text"
+        aria-label="Property name"
+        value={entry.key}
+        onChange={(e) => onUpdate(index, "key", e.target.value)}
+        onKeyDown={(e) => onKeyDown(e, index, "key")}
+        onBlur={handleBlur}
+        ref={isPlaceholder ? focusOnMount : undefined}
+        placeholder="key"
+        spellCheck={false}
+        className="w-[clamp(5rem,25%,9rem)] shrink-0 bg-transparent text-[13px] leading-[1.15] text-[var(--text-muted)] outline-none placeholder:text-[var(--text-muted)] placeholder:opacity-70"
+      />
 
       {entry.kind === "text" && (
         <input
@@ -265,13 +285,12 @@ function FrontmatterRow({
             onKeyDown={(e) => onKeyDown(e, index, "value")}
             onBlur={handleBlur}
             spellCheck={false}
-            className={`${VALUE_CLASS} block w-full resize-none overflow-hidden aria-invalid:rounded aria-invalid:outline aria-invalid:outline-1 aria-invalid:outline-[var(--text-error)] ${
-              entry.kind === "yaml" ? "font-[family-name:var(--mono-font)]" : ""
-            }`}
+            // The taller line box is pulled up 2px so its first line sits on the key's baseline.
+            className={`${VALUE_BASE} -my-0.5 block w-full resize-none overflow-hidden leading-[1.45] placeholder:opacity-70`}
           />
           {isInvalid && (
-            <p id={errorId} className="mt-1 text-[12px] text-[var(--text-error)]">
-              Invalid YAML, not saved. The file keeps the last valid value.
+            <p id={errorId} className="mt-1 text-[12px] leading-[1.3] text-[var(--text-muted)]">
+              Not valid YAML yet. The file keeps the last valid value.
             </p>
           )}
         </div>
