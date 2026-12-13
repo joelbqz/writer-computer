@@ -33,6 +33,9 @@ strip, and status bar keep their size. The current zoom is also in
 Preferences → Editor → Zoom, is kept between launches, and applies on top of
 the editor font size, which it never changes.
 
+A note made with Cmd+N starts with the name you typed as its heading, with
+the caret on the line below it.
+
 To make a note from text copied elsewhere, press Cmd+N and paste. If the
 text has more than one line, the note is created straight away with the text
 as its content, named after its first line (without `#` heading marks, and

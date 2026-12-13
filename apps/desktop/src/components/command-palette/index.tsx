@@ -39,6 +39,7 @@ import {
   normalizeLineEndings,
   noteNameFromText,
   resolveAvailableNotePath,
+  titledNoteContent,
 } from "@/lib/note-from-paste";
 import * as tauri from "@/lib/tauri";
 import type { RecentFile } from "@/lib/tauri";
@@ -112,7 +113,7 @@ export function CommandPalette() {
 
     close();
     void (async () => {
-      await tauri.createFile(createPath);
+      await tauri.createFile(createPath, titledNoteContent(getFileStem(createPath)));
       await openCreated(createPath);
     })();
   }

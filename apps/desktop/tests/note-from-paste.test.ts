@@ -3,7 +3,19 @@ import {
   isMultilinePaste,
   noteNameFromText,
   resolveAvailableNotePath,
+  titledNoteContent,
 } from "../src/lib/note-from-paste";
+
+describe("titledNoteContent", () => {
+  test("puts the typed name in an H1 with an empty line for the body", () => {
+    expect(titledNoteContent("Standup")).toBe("# Standup\n\n");
+    expect(titledNoteContent("  Q4   plan ")).toBe("# Q4 plan\n\n");
+  });
+
+  test("falls back to the empty title template", () => {
+    expect(titledNoteContent("   ")).toBe("# ");
+  });
+});
 
 describe("isMultilinePaste", () => {
   test("single lines, even with surrounding newlines, are not multi-line", () => {

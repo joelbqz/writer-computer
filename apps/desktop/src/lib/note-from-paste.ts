@@ -43,6 +43,13 @@ export function noteNameFromText(text: string): string {
   return truncateName(name).replace(/[.\s]+$/, "") || FALLBACK_NAME;
 }
 
+/** Starting text for a note created from a typed name: the name as its H1,
+ *  then an empty line where the body starts. */
+export function titledNoteContent(name: string): string {
+  const title = name.replace(/\s+/g, " ").trim();
+  return title ? `# ${title}\n\n` : "# ";
+}
+
 /**
  * First `<dir>/<stem>.md`, `<dir>/<stem> 2.md`, ... that doesn't exist yet.
  * `createFile` refuses to overwrite, so a file appearing between this check

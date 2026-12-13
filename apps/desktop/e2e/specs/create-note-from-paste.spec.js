@@ -117,6 +117,33 @@ describe("create a note by pasting into the new-note box", function () {
     strictEqual(readFileSync(path, "utf8"), "Transcript\nline two");
   });
 
+  it("puts a typed name in the new note's H1, with the caret below it", async function () {
+    const input = await openNewNoteBox();
+    await input.addValue("Project plan");
+    await browser.execute(() => {
+      document
+        .querySelector("[cmdk-input]")
+        .dispatchEvent(
+          new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+        );
+    });
+    const path = join(workspace, "Project plan.md");
+    await waitForFile(path);
+    strictEqual(readFileSync(path, "utf8"), "# Project plan\n\n");
+    await $('[data-tree-path$="/Project plan.md"]').waitForExist({ timeout: 5_000 });
+    await browser.waitUntil(
+      async () =>
+        browser.execute(() => {
+          const node = window.getSelection()?.anchorNode;
+          const el = node && (node.nodeType === 1 ? node : node.parentElement);
+          const line = el?.closest(".cm-line");
+          const lines = document.querySelectorAll(".cm-content > .cm-line");
+          return Boolean(line) && line === lines[lines.length - 1] && line.textContent === "";
+        }),
+      { timeout: 5_000, timeoutMsg: "expected the caret on the empty line under the heading" },
+    );
+  });
+
   it("leaves a single-line paste to the input", async function () {
     const before = readdirSync(workspace).sort();
     await openNewNoteBox();
