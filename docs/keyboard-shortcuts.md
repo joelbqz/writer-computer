@@ -49,8 +49,12 @@ Pasting a single line just fills in the name.
 <!-- The zoom is the global `editor.zoom` setting, multiplied on top of `editor.font-size`. -->
 
 In the compact window a single note opens in, which has no sidebar or tabs,
-Cmd+\\, Cmd+T, Ctrl+Tab, Ctrl+Shift+Tab, and Cmd+1 ... Cmd+9 do nothing. Cmd+P, Cmd+O, Cmd+N, zoom, and history navigation still
-work.
+Cmd+\\, Cmd+T, Ctrl+Tab, Ctrl+Shift+Tab, and Cmd+1 ... Cmd+9 do nothing. Cmd+P
+and Cmd+O open the command palette on your recent notes, Cmd+N creates a note
+next to the open one, and zoom and history navigation work as usual. Cmd+W
+closes Preferences when it is open and otherwise does nothing. To get the
+sidebar and tabs, run **Open Containing Folder as Workspace** from the command
+palette: the note's folder opens in its own window.
 
 ## App menu
 
@@ -59,6 +63,11 @@ work.
 | Shortcut | Action                                                |
 | -------- | ----------------------------------------------------- |
 | Cmd+,    | Open Preferences (Settings tab) in the focused window |
+
+Cmd+, works in every window: with no folder open it replaces the welcome
+screen until you close it with Cmd+W, and in the compact window it covers the
+note until you press Cmd+W or the back arrow. If every window is hidden, it
+brings the main window back first.
 
 ## Formatting
 

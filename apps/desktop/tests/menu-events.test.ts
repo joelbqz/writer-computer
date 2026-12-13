@@ -14,7 +14,7 @@ vi.mock("@/lib/theme", () => ({
 }));
 
 import { MENU_EVENT_HANDLERS } from "../src/hooks/use-menu-events";
-import { useEditorStore } from "../src/stores/editor-store";
+import { createFileTab, useEditorStore } from "../src/stores/editor-store";
 import { useWorkspaceStore } from "../src/stores/workspace-store";
 
 beforeEach(() => {
@@ -56,11 +56,35 @@ describe("menu-events", () => {
     expect(secondId).toBe(firstId);
   });
 
-  test("menu:open-preferences is ignored in compact file mode", () => {
-    useWorkspaceStore.setState({ chromeMode: "compact-file" });
+  test("menu:open-preferences opens settings over the note in compact file mode", () => {
+    useWorkspaceStore.setState({ root: null, chromeMode: "compact-file" });
+    const noteTab = createFileTab("/notes/a.md");
+    useEditorStore.setState({
+      tabs: [noteTab],
+      activeTabId: noteTab.id,
+      activeFilePath: "/notes/a.md",
+    });
 
     MENU_EVENT_HANDLERS["menu:open-preferences"]!();
 
-    expect(useEditorStore.getState().tabs).toEqual([]);
+    const { tabs, activeTabId, activeFilePath } = useEditorStore.getState();
+    expect(tabs.map((tab) => tab.location.kind)).toEqual(["file", "settings"]);
+    expect(activeTabId).toBe(tabs[1]!.id);
+    expect(activeFilePath).toBeNull();
+
+    // Closing the settings page (Cmd+W / Back) lands back on the note.
+    useEditorStore.getState().closeActiveTab();
+    expect(useEditorStore.getState().activeTabId).toBe(noteTab.id);
+    expect(useEditorStore.getState().activeFilePath).toBe("/notes/a.md");
+  });
+
+  test("menu:open-preferences with no workspace replaces the launcher", () => {
+    useWorkspaceStore.setState({ root: null, chromeMode: "workspace" });
+    useEditorStore.getState().ensureLauncherTab();
+
+    MENU_EVENT_HANDLERS["menu:open-preferences"]!();
+
+    const tabs = useEditorStore.getState().tabs;
+    expect(tabs.map((tab) => tab.location.kind)).toEqual(["settings"]);
   });
 });

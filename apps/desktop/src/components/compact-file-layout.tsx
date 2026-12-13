@@ -13,7 +13,9 @@ import { CompactRecentsList } from "./compact-recents-list";
 import { ScrollFade } from "@/components/scroll-fade";
 import {
   useActiveFilePath,
+  useActiveTab,
   useCanNavigateBack,
+  useCloseActiveTab,
   useCanNavigateForward,
   useNavigateBack,
   useNavigateForward,
@@ -21,6 +23,7 @@ import {
 } from "@/hooks/use-tabs";
 import { openStandaloneFile } from "@/hooks/use-open-drop";
 import { getFileName } from "@/lib/paths";
+import { pageKind } from "./editor-area/page-kinds";
 
 const PICKER_POPUP_ID = "compact-file-picker-popup";
 const PICKER_ANIMATION_MS = 260;
@@ -53,6 +56,7 @@ interface PickerFrameGeometry {
 // eslint-disable-next-line react-doctor/no-giant-component, react-doctor/prefer-useReducer
 export function CompactFileLayout() {
   const activeFilePath = useActiveFilePath();
+  const activeTab = useActiveTab();
   const openFiles = useOpenFiles();
   const [isNavigatorOpen, setIsNavigatorOpen] = useState(false);
   const [isPickerMounted, setIsPickerMounted] = useState(false);
@@ -70,7 +74,14 @@ export function CompactFileLayout() {
   const pickerAnimationFrameRef = useRef<number | null>(null);
   const currentPickerGeometryRef = useRef<PickerFrameGeometry | null>(null);
   const activeFile = activeFilePath ? openFiles.get(activeFilePath) : null;
-  const title = activeFilePath ? activeFile?.title || getFileName(activeFilePath) : "Choose file";
+  // A page other than a note (Settings, layered over the note) names itself.
+  const pageTitle =
+    activeTab && activeTab.location.kind !== "file" && activeTab.location.kind !== "launcher"
+      ? pageKind(activeTab.location).title(activeTab.location)
+      : null;
+  const title = activeFilePath
+    ? activeFile?.title || getFileName(activeFilePath)
+    : (pageTitle ?? "Choose file");
 
   const measurePickerMetrics = useCallback(() => {
     const triggerRect = triggerRef.current?.getBoundingClientRect();
@@ -448,14 +459,18 @@ function CompactNavControls() {
   const navigateForward = useNavigateForward();
   const canNavigateBack = useCanNavigateBack();
   const canNavigateForward = useCanNavigateForward();
+  const closeActiveTab = useCloseActiveTab();
+  // Settings opens as its own page over the note, with no history of its
+  // own; Back closes it and returns to the note, like Cmd+W.
+  const isSettingsOpen = useActiveTab()?.location.kind === "settings";
 
   return (
     <div className="pointer-events-auto flex items-center gap-0.5">
       <CompactNavButton
         label="Back"
         glyph="←"
-        disabled={!canNavigateBack}
-        onClick={() => void navigateBack()}
+        disabled={!isSettingsOpen && !canNavigateBack}
+        onClick={() => (isSettingsOpen ? closeActiveTab() : void navigateBack())}
       />
       <CompactNavButton
         label="Forward"

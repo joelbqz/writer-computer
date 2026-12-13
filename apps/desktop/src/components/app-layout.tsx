@@ -7,6 +7,7 @@ import { CompactFileLayout } from "./compact-file-layout";
 import { WelcomeScreen } from "./welcome";
 import { useSidebar } from "@/hooks/use-sidebar";
 import { useWorkspaceChromeMode, useWorkspaceRoot } from "@/hooks/use-workspace";
+import { useActiveTabKind } from "@/hooks/use-tabs";
 import { resolveAppView } from "@/lib/app-view";
 
 function clampSidebarWidth(width: number, maxSidebarWidth: number) {
@@ -16,7 +17,8 @@ function clampSidebarWidth(width: number, maxSidebarWidth: number) {
 export function AppLayout() {
   const root = useWorkspaceRoot();
   const chromeMode = useWorkspaceChromeMode();
-  const appView = resolveAppView(root, chromeMode);
+  const activeTabKind = useActiveTabKind();
+  const appView = resolveAppView(root, chromeMode, activeTabKind);
   if (appView === "compact-file") {
     return <CompactFileLayout />;
   }
