@@ -33,6 +33,16 @@ strip, and status bar keep their size. The current zoom is also in
 Preferences → Editor → Zoom, is kept between launches, and applies on top of
 the editor font size, which it never changes.
 
+To make a note from text copied elsewhere, press Cmd+N and paste. If the
+text has more than one line, the note is created straight away with the text
+as its content, named after its first line (without `#` heading marks, and
+with characters a file name can't hold, like `/` or `:`, changed to `-`).
+If a note with that name exists, the new one gets a number, like
+`Weekly sync 2.md`. Type a name before pasting to use that name instead.
+Pasting a single line just fills in the name.
+
+<!-- Paste handling is `handleCreatePaste` in `components/command-palette/index.tsx`; naming lives in `lib/note-from-paste.ts`. -->
+
 <!-- The zoom is the global `editor.zoom` setting, multiplied on top of `editor.font-size`. -->
 
 In the compact window a single note opens in, which has no sidebar or tabs,

@@ -32,8 +32,10 @@ export function writeFile(path: string, content: string): Promise<WriteResult> {
   return invoke("write_file", { path, content });
 }
 
-export function createFile(path: string): Promise<FileContent> {
-  return invoke("create_file", { path });
+/** Creates `path` holding `content` (an empty `# ` title when omitted);
+ *  fails instead of overwriting an existing file. */
+export function createFile(path: string, content?: string): Promise<FileContent> {
+  return invoke("create_file", content === undefined ? { path } : { path, content });
 }
 
 export function createDirectory(path: string): Promise<DirEntry> {

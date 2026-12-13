@@ -461,12 +461,17 @@ pub async fn read_file_entries(
     blocking(move || Ok(read_file_entries_impl(paths, &root))).await
 }
 
-pub fn create_file_impl(path: &str) -> Result<FileContent, AppError> {
+/// Creates `path` holding `content` (an empty title, `# `, when `None`).
+/// Never overwrites: an existing file fails with `AlreadyExists`. Writing the
+/// content here, rather than with a later `write_file`, keeps the create a
+/// single watcher event that isn't suppressed as this window's own write, so
+/// the sidebar and index pick the file up like any other new note.
+pub fn create_file_impl(path: &str, content: Option<&str>) -> Result<FileContent, AppError> {
     let file_path = PathBuf::from(path);
     if let Some(parent) = file_path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let default_content = "# ";
+    let default_content = content.unwrap_or("# ");
     let mut file = OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -491,8 +496,8 @@ pub fn create_file_impl(path: &str) -> Result<FileContent, AppError> {
 }
 
 #[tauri::command]
-pub async fn create_file(path: String) -> Result<FileContent, AppError> {
-    blocking(move || create_file_impl(&path)).await
+pub async fn create_file(path: String, content: Option<String>) -> Result<FileContent, AppError> {
+    blocking(move || create_file_impl(&path, content.as_deref())).await
 }
 
 pub fn create_directory_impl(path: &str) -> Result<DirEntry, AppError> {
@@ -549,10 +554,12 @@ fn create_sidebar_candidate(
     kind: SidebarEntryKind,
 ) -> Result<DirEntry, AppError> {
     match kind {
-        SidebarEntryKind::File => create_file_impl(&candidate.to_string_lossy()).and_then(|_| {
-            markdown_file_entry(candidate)
-                .ok_or_else(|| AppError::Io("Created Markdown file is unreadable".into()))
-        }),
+        SidebarEntryKind::File => {
+            create_file_impl(&candidate.to_string_lossy(), None).and_then(|_| {
+                markdown_file_entry(candidate)
+                    .ok_or_else(|| AppError::Io("Created Markdown file is unreadable".into()))
+            })
+        }
         SidebarEntryKind::Folder => create_directory_impl(&candidate.to_string_lossy()),
     }
 }
@@ -966,10 +973,24 @@ mod tests {
         let path = dir.path().join("exists.md");
         fs::write(&path, "do not overwrite").unwrap();
 
-        let result = create_file_impl(&path.to_string_lossy());
+        let result = create_file_impl(&path.to_string_lossy(), Some("pasted"));
         assert!(result.is_err());
         assert!(matches!(result.unwrap_err(), AppError::AlreadyExists(_)));
         assert_eq!(fs::read_to_string(path).unwrap(), "do not overwrite");
+    }
+
+    #[test]
+    fn test_create_file_content() {
+        let dir = TempDir::new().unwrap();
+        let empty = dir.path().join("empty.md");
+        let created = create_file_impl(&empty.to_string_lossy(), None).unwrap();
+        assert_eq!(created.content, "# ");
+        assert_eq!(fs::read_to_string(&empty).unwrap(), "# ");
+
+        let pasted = dir.path().join("pasted.md");
+        let created = create_file_impl(&pasted.to_string_lossy(), Some("# Sync\n\nNotes")).unwrap();
+        assert_eq!(created.content, "# Sync\n\nNotes");
+        assert_eq!(fs::read_to_string(&pasted).unwrap(), "# Sync\n\nNotes");
     }
 
     #[test]
