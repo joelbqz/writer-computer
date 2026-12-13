@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ClipboardEvent } from "react";
 import {
   CommandDialog,
   CommandEmpty,
@@ -34,6 +34,13 @@ import { useGlobalRecentFiles } from "@/hooks/use-global-recent-files";
 import { openStandaloneFile } from "@/hooks/use-open-drop";
 import { settingsKind } from "@/components/editor-area/page-kinds/settings";
 import { getFileName, getFileStem, getParentDir } from "@/lib/paths";
+import {
+  isMultilinePaste,
+  normalizeLineEndings,
+  noteNameFromText,
+  resolveAvailableNotePath,
+  titledNoteContent,
+} from "@/lib/note-from-paste";
 import * as tauri from "@/lib/tauri";
 import type { RecentFile } from "@/lib/tauri";
 
@@ -97,16 +104,39 @@ export function CommandPalette() {
     close();
   }
 
+  function openCreated(path: string) {
+    return isCompactFileMode ? openStandaloneFile(path) : openFile(path);
+  }
+
   function handleCreate() {
     if (!createPath) return;
 
     close();
     void (async () => {
-      await tauri.createFile(createPath);
-      if (isCompactFileMode) {
-        await openStandaloneFile(createPath);
-      } else {
-        await openFile(createPath);
+      await tauri.createFile(createPath, titledNoteContent(getFileStem(createPath)));
+      await openCreated(createPath);
+    })();
+  }
+
+  // Pasting several lines into the new-note box creates the note at once: the
+  // pasted text is its content, and its first line its name unless a name was
+  // already typed. A single line pastes into the box as usual.
+  function handleCreatePaste(event: ClipboardEvent<HTMLInputElement>) {
+    if (!isCreateIntent || !createBaseDir) return;
+    const text = event.clipboardData.getData("text/plain");
+    if (!isMultilinePaste(text)) return;
+
+    event.preventDefault();
+    const dir = createBaseDir;
+    const stem = trimmedSearch ? trimmedSearch.replace(/\.md$/i, "") : noteNameFromText(text);
+    close();
+    void (async () => {
+      try {
+        const path = await resolveAvailableNotePath(dir, stem, tauri.fileExists);
+        await tauri.createFile(path, normalizeLineEndings(text));
+        await openCreated(path);
+      } catch (error) {
+        console.error("Failed to create a note from pasted text", error);
       }
     })();
   }
@@ -281,11 +311,18 @@ export function CommandPalette() {
       value={selectedValue}
       onValueChange={setSelectedValue}
     >
-      <CommandInput placeholder={placeholder} value={search} onValueChange={setSearch} />
+      <CommandInput
+        placeholder={placeholder}
+        value={search}
+        onValueChange={setSearch}
+        onPaste={handleCreatePaste}
+      />
       <CommandList ref={listRef}>
         {isCreateIntent ? (
           <>
-            {!trimmedSearch && <CommandEmpty>Type a note name to create it.</CommandEmpty>}
+            {!trimmedSearch && (
+              <CommandEmpty>Type a note name to create it, or paste the note's text.</CommandEmpty>
+            )}
             {createPath && (
               <CommandGroup heading="Create note">
                 <CommandItem value={createPath} onSelect={handleCreate}>

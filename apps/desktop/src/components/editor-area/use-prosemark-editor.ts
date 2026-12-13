@@ -22,9 +22,11 @@ function restoreCursorPosition(view: EditorView, cursorPos: number) {
   let pos: number;
   if (cursorPos > 0) {
     pos = Math.min(cursorPos, view.state.doc.length);
-  } else if (view.state.doc.toString() === "# ") {
-    // New-file template from create_file_impl is "# "; land caret after it so the user can type the title immediately.
-    pos = 2;
+  } else if (/^# [^\n]*\n*$/.test(view.state.doc.toString())) {
+    // A new note holds only its heading: the empty `# ` template from
+    // create_file_impl (caret after it, to type the title) or `# Name` plus an
+    // empty line from the new-note box (caret on that line, to type the body).
+    pos = view.state.doc.length;
   } else {
     pos = 0;
   }

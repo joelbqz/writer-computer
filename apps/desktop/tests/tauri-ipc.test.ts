@@ -68,6 +68,15 @@ describe("filesystem IPC wrappers", () => {
     });
   });
 
+  test("createFile passes initial content", async () => {
+    mockedInvoke.mockResolvedValue({ path: "/new.md", content: "# A\nb", modified_at: 0 });
+    await ipc.createFile("/new.md", "# A\nb");
+    expect(mockedInvoke).toHaveBeenCalledWith("create_file", {
+      path: "/new.md",
+      content: "# A\nb",
+    });
+  });
+
   test("createDirectory calls correct command", async () => {
     mockedInvoke.mockResolvedValue({ name: "dir", path: "/dir", is_dir: true });
     await ipc.createDirectory("/dir");
