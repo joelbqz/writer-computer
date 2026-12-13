@@ -14,6 +14,7 @@ import { markdownFormatting } from "@/components/editor-area/markdown-formatting
 import { viewportParsePlugin } from "@/components/editor-area/viewport-parse";
 import { createEditorExtensions } from "@/components/editor-area/editor-extensions";
 import { readOnlyModeExtensions } from "@/components/editor-area/read-only-mode";
+import { useSettingsStore } from "@/stores/settings-store";
 import "@/components/editor-area/prosemark-theme.css";
 
 // `?full` mounts the desktop app's complete extension set (tables, math,
@@ -137,6 +138,9 @@ export function App() {
     (window as unknown as { __EditorView: typeof EditorView }).__EditorView = EditorView;
     (window as unknown as { __setReadOnly: (on: boolean) => void }).__setReadOnly = (on) =>
       view.dispatch({ effects: readOnlyCompartment.reconfigure(readOnlyModeExtensions(on)) });
+    // The app's settings store, for flipping editor settings in `?full` mode:
+    // `__settings.setState(s => ({ settings: { ...s.settings, [key]: value } }))`.
+    (window as unknown as { __settings: typeof useSettingsStore }).__settings = useSettingsStore;
     view.focus();
     return () => view.destroy();
   }, []);

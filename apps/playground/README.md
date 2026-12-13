@@ -35,3 +35,8 @@ The editor view is on `window.__view` for scripted checks
 `EditorView` class on `window.__EditorView`, so a script can read facets
 (`view.state.facet(window.__EditorView.decorations)`) while diagnosing
 height or decoration churn.
+
+The app's settings store is on `window.__settings`. In `?full` mode the
+editor follows it, so a setting can be flipped live without the settings
+panel:
+`__settings.setState((s) => ({ settings: { ...s.settings, "editor.wrap-code-blocks": true } }))`.

@@ -6,6 +6,7 @@ mod error;
 mod ignore;
 #[cfg(target_os = "macos")]
 mod macos;
+mod markdown;
 pub mod open_target;
 mod state;
 mod telemetry;
