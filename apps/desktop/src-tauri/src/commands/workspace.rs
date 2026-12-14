@@ -7,7 +7,7 @@ use crate::state::{AppState, WorkspaceRuntimeDrop, WorkspaceState};
 use crate::watcher::drop_watcher_off_thread;
 use crate::PendingOpenPayload;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -784,6 +784,7 @@ pub fn open_files(paths: Vec<String>, webview: tauri::Webview, app: tauri::AppHa
     crate::route_files(
         &app,
         files,
+        Vec::new(),
         crate::OpenMode::Add,
         Some(webview.label()),
         None,
@@ -819,28 +820,43 @@ pub struct VirtualWorkspaceInfo {
     pub id: String,
     pub name: Option<String>,
     pub files: Vec<String>,
+    pub folders: Vec<String>,
     pub epoch: u64,
 }
 
-/// Canonical paths of the existing markdown files among `files`, in order,
-/// without duplicates.
-pub(crate) fn canonical_markdown_files(files: &[String]) -> Vec<PathBuf> {
-    let mut out: Vec<PathBuf> = Vec::new();
-    for file in files {
-        let Some(payload) = crate::open_target::resolve_path(Path::new(file)) else {
+/// Canonical markdown files and folders among `paths`, each in order and
+/// without duplicates. Anything else is skipped.
+pub(crate) fn canonical_members(paths: &[String]) -> (Vec<PathBuf>, Vec<PathBuf>) {
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut folders: Vec<PathBuf> = Vec::new();
+    for path in paths {
+        let Some(payload) = crate::open_target::resolve_path(Path::new(path)) else {
             continue;
         };
-        let Some(path) = payload.file.map(PathBuf::from) else {
-            continue;
+        let (list, path) = match (payload.workspace, payload.file) {
+            (Some(folder), _) => (&mut folders, PathBuf::from(folder)),
+            (None, Some(file)) => (&mut files, PathBuf::from(file)),
+            (None, None) => continue,
         };
-        if !out.contains(&path) {
-            out.push(path);
+        if !list.contains(&path) {
+            list.push(path);
         }
     }
-    out
+    (files, folders)
 }
 
-/// The search index of a virtual workspace: its files, shown in ⌘P as
+/// Settle a member list: a folder inside another listed folder, and a file
+/// inside a listed folder, are already covered and are dropped.
+pub(crate) fn normalize_members(files: &mut Vec<PathBuf>, folders: &mut Vec<PathBuf>) {
+    let all = folders.clone();
+    folders.retain(|folder| {
+        !all.iter()
+            .any(|other| other != folder && folder.starts_with(other))
+    });
+    files.retain(|file| !folders.iter().any(|folder| file.starts_with(folder)));
+}
+
+/// The search index of a virtual workspace's listed files, shown in ⌘P as
 /// `folder/name.md` so notes with the same name stay apart.
 pub(crate) fn virtual_index(files: &[PathBuf]) -> Vec<crate::state::IndexedFile> {
     files
@@ -867,14 +883,102 @@ pub(crate) fn virtual_index(files: &[PathBuf]) -> Vec<crate::state::IndexedFile>
         .collect()
 }
 
+/// `relative_path` for a file inside a listed folder: the folder's name, then
+/// the path inside it (`specs/api/auth.md`), so ⌘P shows where it lives.
+pub(crate) fn virtual_folder_relative(folder: &Path, file: &Path) -> String {
+    let inside = file.strip_prefix(folder).unwrap_or(file).to_string_lossy();
+    match folder.file_name() {
+        Some(name) => format!("{}/{inside}", name.to_string_lossy()),
+        None => inside.into_owned(),
+    }
+}
+
+/// Walk the listed folders and index their markdown files with
+/// folder-prefixed relative paths. `ignore` (the folders' `.gitignore`
+/// rules) is applied on top of the walker, which only honours `.gitignore`
+/// inside a git repository, so search and the sidebar hide the same files.
+pub(crate) fn index_virtual_folders(
+    folders: &[PathBuf],
+    ignore: &WorkspaceIgnore,
+    cancel: Arc<AtomicBool>,
+) -> (Vec<crate::state::IndexedFile>, HashSet<PathBuf>) {
+    let mut files = Vec::new();
+    for folder in folders {
+        let (found, _) = crate::commands::search::index_workspace_impl(folder, Arc::clone(&cancel));
+        files.extend(
+            found
+                .into_iter()
+                .filter(|file| !ignore.is_ignored(&file.path, false))
+                .map(|mut file| {
+                    file.relative_path = virtual_folder_relative(folder, &file.path);
+                    file
+                }),
+        );
+    }
+    let mut dirs = HashSet::new();
+    for file in &files {
+        if let Some(folder) = folders.iter().find(|folder| file.path.starts_with(folder)) {
+            crate::state::register_ancestors(&mut dirs, &file.path, folder);
+        }
+    }
+    (files, dirs)
+}
+
+/// Index a virtual workspace's folders off the IPC thread, then publish the
+/// result and nudge each folder's tree to re-read (its folder visibility
+/// depends on the index).
+fn spawn_virtual_folder_index(
+    app: &tauri::AppHandle,
+    label: &str,
+    folders: Vec<PathBuf>,
+    epoch: u64,
+    cancel: Arc<AtomicBool>,
+) {
+    if folders.is_empty() {
+        return;
+    }
+    let app = app.clone();
+    let label = label.to_string();
+    std::thread::spawn(move || {
+        let ignore = WorkspaceIgnore::load_many(&folders);
+        let (files, dirs) = index_virtual_folders(&folders, &ignore, Arc::clone(&cancel));
+        if cancel.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(state) = app.state::<AppState>().get(&label) else {
+            return;
+        };
+        if !state.publish_virtual_folder_index(epoch, files, dirs, ignore) {
+            return;
+        }
+        for folder in &folders {
+            let _ = app.emit_to(
+                label.as_str(),
+                "fs:directory-changed",
+                crate::watcher::FileChangeEvent {
+                    path: folder.to_string_lossy().into_owned(),
+                    kind: "modified".to_string(),
+                    workspace: None,
+                },
+            );
+        }
+    });
+}
+
 fn start_virtual_watcher(
     app: &tauri::AppHandle,
     label: &str,
     state: &WorkspaceState,
-    files: &[PathBuf],
+    workspace: &crate::state::VirtualWorkspace,
     epoch: u64,
 ) {
-    match crate::watcher::start_files_watcher(app.clone(), label.to_string(), files, epoch) {
+    match crate::watcher::start_files_watcher(
+        app.clone(),
+        label.to_string(),
+        &workspace.files,
+        &workspace.folders,
+        epoch,
+    ) {
         Ok(watcher) => {
             let mut guard = state.watcher_handle.write();
             if epoch_is_current(state, epoch) {
@@ -889,92 +993,116 @@ fn start_virtual_watcher(
     }
 }
 
-fn virtual_info(
-    id: String,
-    name: Option<String>,
-    files: &[PathBuf],
-    epoch: u64,
-) -> VirtualWorkspaceInfo {
+fn paths_to_strings(paths: &[PathBuf]) -> Vec<String> {
+    paths
+        .iter()
+        .map(|p| p.to_string_lossy().into_owned())
+        .collect()
+}
+
+fn virtual_info(workspace: &crate::state::VirtualWorkspace, epoch: u64) -> VirtualWorkspaceInfo {
     VirtualWorkspaceInfo {
-        id,
-        name,
-        files: files
-            .iter()
-            .map(|f| f.to_string_lossy().into_owned())
-            .collect(),
+        id: workspace.id.clone(),
+        name: workspace.name.clone(),
+        files: paths_to_strings(&workspace.files),
+        folders: paths_to_strings(&workspace.folders),
         epoch,
     }
 }
 
-/// Turn this window into a virtual workspace holding `files`, optionally
-/// named (`writer --name`).
+/// Turn this window into a virtual workspace holding `files` and `folders`,
+/// optionally named (`writer --name`).
 #[tauri::command]
 pub fn open_virtual_workspace(
     files: Vec<String>,
+    folders: Option<Vec<String>>,
     name: Option<String>,
     webview: tauri::Webview,
     app: tauri::AppHandle,
 ) -> Result<VirtualWorkspaceInfo, AppError> {
-    let files = canonical_markdown_files(&files);
-    if files.is_empty() {
-        return Err(AppError::NotFound("no markdown files to open".into()));
+    let paths: Vec<String> = files
+        .into_iter()
+        .chain(folders.unwrap_or_default())
+        .collect();
+    let (mut files, mut folders) = canonical_members(&paths);
+    normalize_members(&mut files, &mut folders);
+    if files.is_empty() && folders.is_empty() {
+        return Err(AppError::NotFound(
+            "no markdown files or folders to open".into(),
+        ));
     }
     let label = webview.label();
     let state = app.state::<AppState>().get_or_create(label);
-    let id = uuid::Uuid::new_v4().simple().to_string();
-    let name = name.filter(|name| !name.trim().is_empty());
     let workspace = crate::state::VirtualWorkspace {
-        id: id.clone(),
-        name: name.clone(),
-        files: files.clone(),
+        id: uuid::Uuid::new_v4().simple().to_string(),
+        name: name.filter(|name| !name.trim().is_empty()),
+        files,
+        folders,
     };
-    let (epoch, old_runtime) = state.transition_to_virtual(workspace, virtual_index(&files));
+    let (epoch, cancel, old_runtime) =
+        state.transition_to_virtual(workspace.clone(), virtual_index(&workspace.files));
     drop_workspace_runtime_off_thread(old_runtime);
-    start_virtual_watcher(&app, label, &state, &files, epoch);
-    Ok(virtual_info(id, name, &files, epoch))
+    start_virtual_watcher(&app, label, &state, &workspace, epoch);
+    spawn_virtual_folder_index(&app, label, workspace.folders.clone(), epoch, cancel);
+    Ok(virtual_info(&workspace, epoch))
 }
 
-fn update_virtual_files(
+fn update_virtual_members(
     app: &tauri::AppHandle,
     label: &str,
-    change: impl FnOnce(&mut Vec<PathBuf>),
+    change: impl FnOnce(&mut Vec<PathBuf>, &mut Vec<PathBuf>),
 ) -> Result<VirtualWorkspaceInfo, AppError> {
     let state = app.state::<AppState>().get_or_create(label);
-    let current = state
+    let mut workspace = state
         .virtual_files
         .read()
         .clone()
         .ok_or(AppError::NoWorkspace)?;
-    let mut files = current.files;
-    change(&mut files);
-    let (epoch, old_watcher) = state
-        .replace_virtual_files(files.clone(), virtual_index(&files))
+    change(&mut workspace.files, &mut workspace.folders);
+    normalize_members(&mut workspace.files, &mut workspace.folders);
+    let (epoch, cancel, old_watcher) = state
+        .replace_virtual_members(
+            workspace.files.clone(),
+            workspace.folders.clone(),
+            virtual_index(&workspace.files),
+        )
         .ok_or(AppError::NoWorkspace)?;
     drop_watcher_off_thread(old_watcher);
-    start_virtual_watcher(app, label, &state, &files, epoch);
-    Ok(virtual_info(current.id, current.name, &files, epoch))
+    start_virtual_watcher(app, label, &state, &workspace, epoch);
+    spawn_virtual_folder_index(app, label, workspace.folders.clone(), epoch, cancel);
+    Ok(virtual_info(&workspace, epoch))
 }
 
-/// Add files to this window's virtual workspace (files already in it are
-/// left where they are).
+/// Add files and folders to this window's virtual workspace (ones already
+/// in it, or inside a listed folder, are left as they are).
 #[tauri::command]
 pub fn add_virtual_files(
     files: Vec<String>,
+    folders: Option<Vec<String>>,
     webview: tauri::Webview,
     app: tauri::AppHandle,
 ) -> Result<VirtualWorkspaceInfo, AppError> {
-    let added = canonical_markdown_files(&files);
-    update_virtual_files(&app, webview.label(), |files| {
-        for file in added {
+    let paths: Vec<String> = files
+        .into_iter()
+        .chain(folders.unwrap_or_default())
+        .collect();
+    let (added_files, added_folders) = canonical_members(&paths);
+    update_virtual_members(&app, webview.label(), |files, folders| {
+        for file in added_files {
             if !files.contains(&file) {
                 files.push(file);
+            }
+        }
+        for folder in added_folders {
+            if !folders.contains(&folder) {
+                folders.push(folder);
             }
         }
     })
 }
 
-/// Take a file out of this window's virtual workspace. The file itself is
-/// not touched.
+/// Take a file or folder out of this window's virtual workspace. Nothing on
+/// disk is touched.
 #[tauri::command]
 pub fn remove_virtual_file(
     path: String,
@@ -982,9 +1110,65 @@ pub fn remove_virtual_file(
     app: tauri::AppHandle,
 ) -> Result<VirtualWorkspaceInfo, AppError> {
     let target = PathBuf::from(&path);
-    update_virtual_files(&app, webview.label(), |files| {
-        files.retain(|file| *file != target)
+    update_virtual_members(&app, webview.label(), |files, folders| {
+        files.retain(|file| *file != target);
+        folders.retain(|folder| *folder != target);
     })
+}
+
+#[cfg(test)]
+mod virtual_member_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn members_split_files_and_folders_and_drop_covered_ones() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let specs = root.join("specs");
+        let nested = specs.join("api");
+        fs::create_dir_all(&nested).unwrap();
+        let inside = nested.join("auth.md");
+        let outside = root.join("plan.md");
+        fs::write(&inside, "").unwrap();
+        fs::write(&outside, "").unwrap();
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+
+        let (mut files, mut folders) =
+            canonical_members(&[s(&outside), s(&specs), s(&inside), s(&nested), s(&outside)]);
+        assert_eq!(files, vec![outside.clone(), inside.clone()]);
+        assert_eq!(folders, vec![specs.clone(), nested.clone()]);
+
+        normalize_members(&mut files, &mut folders);
+        assert_eq!(
+            files,
+            vec![outside],
+            "a file inside a listed folder is covered"
+        );
+        assert_eq!(
+            folders,
+            vec![specs],
+            "a folder inside a listed folder is covered"
+        );
+    }
+
+    #[test]
+    fn folder_files_are_indexed_under_the_folder_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let specs = dir.path().canonicalize().unwrap().join("specs");
+        fs::create_dir_all(specs.join("api")).unwrap();
+        fs::write(specs.join("api/auth.md"), "").unwrap();
+        fs::write(specs.join("ignored.md"), "").unwrap();
+        fs::write(specs.join(".gitignore"), "ignored.md\n").unwrap();
+
+        let folders = std::slice::from_ref(&specs);
+        let ignore = WorkspaceIgnore::load_many(folders);
+        let (files, dirs) =
+            index_virtual_folders(folders, &ignore, Arc::new(AtomicBool::new(false)));
+        let relative: Vec<&str> = files.iter().map(|f| f.relative_path.as_str()).collect();
+        assert_eq!(relative, vec!["specs/api/auth.md"]);
+        assert!(dirs.contains(&specs.join("api")));
+    }
 }
 // --- Session persistence (stored in app data dir) ---
 

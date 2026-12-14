@@ -23,6 +23,8 @@ pub struct StartupState {
     /// with `restore_bundle`. The frontend opens the virtual workspace itself
     /// (`open_virtual_workspace`).
     pub open_files: Vec<String>,
+    /// Folders in that virtual workspace.
+    pub open_folders: Vec<String>,
     /// Name for that virtual workspace (`writer --name`), if one was given.
     pub open_files_name: Option<String>,
 }
@@ -59,12 +61,13 @@ pub async fn get_startup_state(
 
     // Files opened on their own: a virtual workspace, no folder restore.
     if let Some(payload) = &startup_open {
-        if !payload.files.is_empty() {
+        if payload.is_virtual() {
             return Ok(StartupState {
                 settings,
                 recent_workspaces,
                 restore_bundle: None,
                 open_files: payload.files.clone(),
+                open_folders: payload.folders.clone(),
                 open_files_name: payload.name.clone(),
             });
         }
@@ -118,6 +121,7 @@ pub async fn get_startup_state(
         recent_workspaces,
         restore_bundle,
         open_files: Vec::new(),
+        open_folders: Vec::new(),
         open_files_name: None,
     })
 }

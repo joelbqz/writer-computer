@@ -12,19 +12,23 @@ function getFolderName(path: string): string {
   return parts[parts.length - 1] || path;
 }
 
+/** "3 notes", "1 folder", "2 notes, 1 folder". */
+function describeVirtualMembers(notes: number, folders: number): string {
+  const parts = [];
+  if (notes > 0 || folders === 0) parts.push(notes === 1 ? "1 note" : `${notes} notes`);
+  if (folders > 0) parts.push(folders === 1 ? "1 folder" : `${folders} folders`);
+  return parts.join(", ");
+}
+
 export function WorkspaceSwitcher() {
-  const { root, virtualFiles, virtualName, recentWorkspaces } = useWorkspace();
+  const { root, virtualFiles, virtualName, virtualFolders, recentWorkspaces } = useWorkspace();
   const closeWorkspace = useCloseWorkspace();
   const buttonRef = useRef<HTMLButtonElement>(null);
 
   const workspaceName = root
     ? getFolderName(root)
     : virtualFiles
-      ? virtualName
-        ? virtualName
-        : virtualFiles.length === 1
-          ? "1 note"
-          : `${virtualFiles.length} notes`
+      ? (virtualName ?? describeVirtualMembers(virtualFiles.length, virtualFolders?.length ?? 0))
       : "No Workspace";
 
   async function handleOpenFolder() {

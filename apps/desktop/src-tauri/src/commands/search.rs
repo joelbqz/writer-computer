@@ -67,13 +67,28 @@ pub fn fuzzy_search(
     webview: tauri::Webview,
     app: tauri::AppHandle,
 ) -> Result<Vec<SearchResult>, AppError> {
-    if query.is_empty() {
-        return Ok(Vec::new());
-    }
-
     let state = app.state::<AppState>().get_or_create(webview.label());
     let limit = limit.unwrap_or(50) as usize;
     let index = state.file_index.read();
+    if query.is_empty() {
+        // A virtual workspace's index is the notes it shows, so an empty
+        // query lists them (`[[` with nothing typed yet), in index order:
+        // listed files first, then the files inside listed folders.
+        if state.virtual_files.read().is_none() {
+            return Ok(Vec::new());
+        }
+        return Ok(index
+            .iter()
+            .take(limit)
+            .map(|file| SearchResult {
+                path: file.path.to_string_lossy().into_owned(),
+                filename: file.name.clone(),
+                relative_path: file.relative_path.clone(),
+                score: 0,
+                match_indices: Vec::new(),
+            })
+            .collect());
+    }
     fuzzy_search_from(&query, &index, limit)
 }
 

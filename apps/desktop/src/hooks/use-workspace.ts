@@ -5,6 +5,7 @@ export function useWorkspace() {
   const root = useWorkspaceStore((s) => s.root);
   const virtualFiles = useWorkspaceStore((s) => s.virtualFiles);
   const virtualName = useWorkspaceStore((s) => s.virtualName);
+  const virtualFolders = useWorkspaceStore((s) => s.virtualFolders);
   const isIndexing = useWorkspaceStore((s) => s.isIndexing);
   const openWorkspace = useWorkspaceStore((s) => s.openWorkspace);
   const recentWorkspaces = useWorkspaceStore((s) => s.recentWorkspaces);
@@ -13,6 +14,7 @@ export function useWorkspace() {
     root,
     virtualFiles,
     virtualName,
+    virtualFolders,
     isIndexing,
     openWorkspace,
     recentWorkspaces,
@@ -27,6 +29,11 @@ export function useIsStartupResolved() {
 /** The files of this window's virtual workspace, or `null`. */
 export function useVirtualFiles() {
   return useWorkspaceStore((s) => s.virtualFiles);
+}
+
+/** The folders of this window's virtual workspace, or `null`. */
+export function useVirtualFolders() {
+  return useWorkspaceStore((s) => s.virtualFolders);
 }
 
 /** True when the window holds a folder or a virtual workspace. */

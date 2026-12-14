@@ -454,23 +454,26 @@ pub async fn read_file_entries(
     if let Some(root) = root {
         return blocking(move || Ok(read_file_entries_impl(paths, &root))).await;
     }
-    // A virtual workspace: only its own files can be read this way.
-    let files = state
+    // A virtual workspace: only its own files (listed, or inside a listed
+    // folder) can be read this way.
+    let workspace = state
         .virtual_files
         .read()
-        .as_ref()
-        .map(|workspace| workspace.files.clone())
+        .clone()
         .ok_or(AppError::NoWorkspace)?;
-    blocking(move || Ok(read_virtual_file_entries_impl(paths, &files))).await
+    blocking(move || Ok(read_virtual_file_entries_impl(paths, &workspace))).await
 }
 
 /// Sidebar entries (with titles) for files of a virtual workspace; paths
 /// outside it are skipped.
-pub fn read_virtual_file_entries_impl(paths: Vec<String>, files: &[PathBuf]) -> Vec<DirEntry> {
+pub fn read_virtual_file_entries_impl(
+    paths: Vec<String>,
+    workspace: &crate::state::VirtualWorkspace,
+) -> Vec<DirEntry> {
     paths
         .into_iter()
         .map(PathBuf::from)
-        .filter(|path| files.contains(path))
+        .filter(|path| workspace.contains(path))
         .filter_map(|path| markdown_file_entry(&path))
         .collect()
 }
@@ -678,9 +681,30 @@ pub async fn create_sidebar_entry(
     app: tauri::AppHandle,
 ) -> Result<DirEntry, AppError> {
     let state = app.state::<AppState>().get_or_create(webview.label());
-    let (root, epoch) = state.workspace_snapshot().ok_or(AppError::NoWorkspace)?;
+    if let Some((root, epoch)) = state.workspace_snapshot() {
+        return blocking(move || {
+            create_sidebar_entry_for_snapshot(&state, Path::new(&parent_path), &root, epoch, kind)
+        })
+        .await;
+    }
+    // A virtual workspace: only inside one of its listed folders.
+    let folder = state
+        .virtual_files
+        .read()
+        .as_ref()
+        .and_then(|workspace| {
+            workspace
+                .folder_containing(Path::new(&parent_path))
+                .cloned()
+        })
+        .ok_or(AppError::NoWorkspace)?;
     blocking(move || {
-        create_sidebar_entry_for_snapshot(&state, Path::new(&parent_path), &root, epoch, kind)
+        create_sidebar_entry_with(
+            Path::new(&parent_path),
+            &folder,
+            kind,
+            create_sidebar_candidate,
+        )
     })
     .await
 }
@@ -780,12 +804,18 @@ mod tests {
         let outside = dir.path().join("out.md");
         std::fs::write(&inside, "# Inside title\n").unwrap();
         std::fs::write(&outside, "# Outside\n").unwrap();
+        let workspace = crate::state::VirtualWorkspace {
+            id: "v".into(),
+            name: None,
+            files: vec![inside.clone()],
+            folders: vec![],
+        };
         let entries = read_virtual_file_entries_impl(
             vec![
                 inside.to_string_lossy().into_owned(),
                 outside.to_string_lossy().into_owned(),
             ],
-            std::slice::from_ref(&inside),
+            &workspace,
         );
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].title.as_deref(), Some("Inside title"));

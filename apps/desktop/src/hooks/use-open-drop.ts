@@ -8,19 +8,33 @@ import { mark } from "@/lib/startup-metrics";
 import type { PendingOpenPayload } from "@/lib/tauri";
 import * as tauri from "@/lib/tauri";
 
-/** Apply files routed to this window as a virtual workspace: start one (the
- *  sidebar open when there are several files, closed for one) or add them
- *  to the one it holds, then open the first as the active tab. */
-async function openVirtualFiles(files: string[], name: string | null = null) {
+/** Apply files and folders routed to this window as a virtual workspace:
+ *  start one or add them to the one it holds, then open the first file as
+ *  the active tab. A new workspace starts with the sidebar closed when it is
+ *  a single file, open otherwise (a folder is browsed in the sidebar). */
+async function openVirtualFiles(
+  files: string[],
+  folders: string[] = [],
+  name: string | null = null,
+) {
   const store = useWorkspaceStore.getState();
   if (store.virtualFiles) {
-    await store.addVirtualFiles(files);
+    await store.addVirtualFiles(files, folders);
   } else {
-    await store.openVirtualWorkspace(files, name);
-    setSidebarVisibleInThisWindow(files.length > 1);
+    await store.openVirtualWorkspace(files, folders, name);
+    setSidebarVisibleInThisWindow(files.length + folders.length > 1 || folders.length > 0);
+  }
+  // A folder that just joined starts expanded, so its notes are in view.
+  const { expandedDirs, toggleDirectory } = useWorkspaceStore.getState();
+  for (const folder of folders) {
+    if (!expandedDirs.has(folder)) void toggleDirectory(folder);
   }
   const first = files[0];
-  if (first) await useEditorStore.getState().openFile(first);
+  if (first) {
+    await useEditorStore.getState().openFile(first);
+  } else {
+    useEditorStore.getState().ensureLauncherTab();
+  }
 }
 
 /** Apply an open payload. Resolves to `true` when the open landed in this
@@ -33,7 +47,7 @@ async function openVirtualFiles(files: string[], name: string | null = null) {
 export async function handleOpenPayload(payload: PendingOpenPayload): Promise<boolean> {
   const { root: current, virtualFiles } = useWorkspaceStore.getState();
 
-  if (payload.files.length > 0) {
+  if (payload.files.length > 0 || payload.folders.length > 0) {
     // A folder window never turns into a virtual workspace. Rust only sends
     // files here when this window looked empty, so this covers a window that
     // restored a folder in the meantime: let Rust route them again.
@@ -41,7 +55,7 @@ export async function handleOpenPayload(payload: PendingOpenPayload): Promise<bo
       await tauri.openFiles(payload.files);
       return false;
     }
-    await openVirtualFiles(payload.files, payload.name);
+    await openVirtualFiles(payload.files, payload.folders, payload.name);
     return true;
   }
 
@@ -68,7 +82,7 @@ export async function handleOpenPayload(payload: PendingOpenPayload): Promise<bo
 /** Open a folder picked in the app: here when the window is empty, else in
  *  its own window. */
 export async function openFolder(path: string) {
-  await handleOpenPayload({ workspace: path, file: null, files: [], name: null });
+  await handleOpenPayload({ workspace: path, file: null, files: [], folders: [], name: null });
 }
 let openTask: Promise<void> = Promise.resolve();
 
@@ -147,8 +161,8 @@ async function resolveStartup() {
       recentWorkspaces: startup.recent_workspaces,
     });
 
-    if (startup.open_files.length > 0) {
-      await openVirtualFiles(startup.open_files, startup.open_files_name);
+    if (startup.open_files.length > 0 || startup.open_folders.length > 0) {
+      await openVirtualFiles(startup.open_files, startup.open_folders, startup.open_files_name);
     } else if (startup.restore_bundle) {
       await useWorkspaceStore.getState().restoreFromBundle(startup.restore_bundle);
     }

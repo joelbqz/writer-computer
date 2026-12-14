@@ -39,6 +39,9 @@ interface FileTreeProps {
   enableContextMenus?: boolean;
   renamingPath: string | null;
   onRenamingPathChange: (path: string | null) => void;
+  /** Depth of the root's children: 1 when the tree sits under a folder row
+   *  of its own (a virtual workspace's listed folder). */
+  baseDepth?: number;
 }
 
 function getExtension(name: string): string {
@@ -53,6 +56,7 @@ export function FileTree({
   enableContextMenus = true,
   renamingPath,
   onRenamingPathChange,
+  baseDepth = 0,
 }: FileTreeProps) {
   const directoryCache = useDirectoryCache();
   const expandedDirs = useExpandedDirs();
@@ -84,8 +88,16 @@ export function FileTree({
 
   const flatItems = useMemo(
     () =>
-      flattenTree(entries, 0, directoryCache, expandedDirs, fileLabelMode, sortMode, foldersFirst),
-    [directoryCache, entries, expandedDirs, fileLabelMode, sortMode, foldersFirst],
+      flattenTree(
+        entries,
+        baseDepth,
+        directoryCache,
+        expandedDirs,
+        fileLabelMode,
+        sortMode,
+        foldersFirst,
+      ),
+    [baseDepth, directoryCache, entries, expandedDirs, fileLabelMode, sortMode, foldersFirst],
   );
 
   const entryByPath = useMemo(() => {

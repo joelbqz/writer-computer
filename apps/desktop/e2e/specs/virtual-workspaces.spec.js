@@ -112,6 +112,23 @@ async function caretToEndOfVisibleNote() {
   await browser.pause(200);
 }
 
+/** Switch the driver to the window whose workspace is named `name`. */
+async function switchToWindowNamed(name) {
+  await browser.waitUntil(
+    async () => {
+      for (const handle of await browser.getWindowHandles()) {
+        await browser.switchToWindow(handle);
+        const label = await browser.execute(
+          () => document.querySelector('button[aria-label="Switch workspace"]')?.textContent ?? "",
+        );
+        if (label.trim() === name) return true;
+      }
+      return false;
+    },
+    { timeout: 10_000, timeoutMsg: `no window named "${name}"` },
+  );
+}
+
 async function tabStripText() {
   return browser.execute(() => document.querySelector("[data-tab-strip]")?.textContent ?? "");
 }
@@ -138,6 +155,19 @@ describe("virtual workspaces", () => {
   before(async () => {
     base = realpathSync(mkdtempSync(join(tmpdir(), "writer-e2e-virtual-")));
     mainHandle = await browser.getWindowHandle();
+    // Wait for the app to finish starting: the welcome screen, with Tauri's
+    // IPC bridge in place. Invoking earlier throws inside the page.
+    await browser.waitUntil(
+      () =>
+        browser.execute(
+          () =>
+            Boolean(window.__TAURI_INTERNALS__) &&
+            Array.from(document.querySelectorAll("button")).some(
+              (b) => b.textContent === "Add Folder",
+            ),
+        ),
+      { timeout: 15_000, timeoutMsg: "expected the welcome screen; wipe the e2e data dir first" },
+    );
   });
 
   it("a file opened in an empty window makes it a virtual workspace of one, sidebar closed", async () => {
@@ -324,5 +354,66 @@ describe("virtual workspaces", () => {
       timeoutMsg: "expected the note as a tab in the folder window",
     });
     ok(!(await $("[data-virtual-files]").isExisting()), "folder window keeps its folder sidebar");
+  });
+
+  it("folders join a virtual workspace: tree, ignore rules, search and outside changes", async () => {
+    const specs = join(base, "proj/specs");
+    mkdirSync(join(specs, "api"), { recursive: true });
+    mkdirSync(join(specs, "drafts"), { recursive: true });
+    writeFileSync(join(specs, "api/auth.md"), "# Auth\n");
+    writeFileSync(join(specs, "overview.md"), "# Overview\n");
+    writeFileSync(join(specs, "drafts/hidden.md"), "# Hidden\n");
+    writeFileSync(join(specs, ".gitignore"), "drafts/\n");
+    const plan = note("proj/plan.md", "Plan");
+
+    openLink("new", [plan, specs], "Specs");
+    await switchToWindowNamed("Specs");
+    await $("[data-virtual-folder]").waitForExist({ timeout: 10_000 });
+
+    // The folder starts expanded; gitignored drafts/ stays out.
+    await browser.waitUntil(
+      async () => {
+        const rows = await sidebarFiles();
+        return rows.includes("Overview") && rows.includes("api") && rows.includes("Plan");
+      },
+      { timeout: 10_000, timeoutMsg: `tree rows: ${JSON.stringify(await sidebarFiles())}` },
+    );
+    ok(!(await sidebarFiles()).includes("drafts"), "drafts/ is gitignored");
+
+    // Search covers the folder once it's indexed, under the folder's name.
+    await browser.waitUntil(
+      async () =>
+        (await invoke("fuzzy_search", { query: "auth", limit: 20 })).some(
+          (r) => r.relative_path === "specs/api/auth.md",
+        ),
+      { timeout: 10_000, timeoutMsg: "auth.md not in search" },
+    );
+    const hidden = await invoke("fuzzy_search", { query: "hidden", limit: 20 });
+    strictEqual(hidden.length, 0, "gitignored notes aren't searchable");
+
+    // A note created outside the app shows up in the tree and in search.
+    writeFileSync(join(specs, "fresh.md"), "# Fresh note\n");
+    await browser.waitUntil(async () => (await sidebarFiles()).includes("Fresh note"), {
+      timeout: 10_000,
+      timeoutMsg: `fresh note missing: ${JSON.stringify(await sidebarFiles())}`,
+    });
+    await browser.waitUntil(
+      async () => (await invoke("fuzzy_search", { query: "fresh", limit: 20 })).length === 1,
+      { timeout: 5_000, timeoutMsg: "fresh.md not indexed" },
+    );
+    strictEqual(await switcherText(), "Specs");
+    await screenshot("07-folder-in-virtual-workspace");
+
+    // --add --name adds a second folder to the same window.
+    const docs = join(base, "proj/docs");
+    mkdirSync(docs, { recursive: true });
+    writeFileSync(join(docs, "guide.md"), "# Guide\n");
+    const handles = await windowSet();
+    openLink("add", [docs], "Specs");
+    await browser.waitUntil(async () => (await sidebarFiles()).includes("Guide"), {
+      timeout: 10_000,
+      timeoutMsg: `docs folder missing: ${JSON.stringify(await sidebarFiles())}`,
+    });
+    deepStrictEqual(await windowSet(), handles, "no new window");
   });
 });
