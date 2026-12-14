@@ -18,6 +18,9 @@ interface WorkspaceState {
   /** The virtual workspace's listed folders (`null` with no virtual
    *  workspace). Everything under them is part of the workspace. */
   virtualFolders: string[] | null;
+  /** The `.writerspace` file backing the virtual workspace; its key for
+   *  recent workspaces and the saved session. */
+  virtualManifest: string | null;
   workspaceEpoch: number | null;
   workspaceGeneration: number;
   fileCount: number;
@@ -36,7 +39,11 @@ interface WorkspaceState {
     files: string[],
     folders?: string[],
     name?: string | null,
+    manifest?: string | null,
   ) => Promise<void>;
+  /** Take in a virtual workspace's members after its workspace file changed
+   *  on disk (`virtual:changed`). */
+  applyVirtualInfo: (info: tauri.VirtualWorkspaceInfo) => void;
   /** Add files and folders to this window's virtual workspace. */
   addVirtualFiles: (files: string[], folders?: string[]) => Promise<void>;
   /** Take a file out of this window's virtual workspace (the file stays). */
@@ -111,6 +118,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   virtualFiles: null,
   virtualName: null,
   virtualFolders: null,
+  virtualManifest: null,
   workspaceEpoch: null,
   workspaceGeneration: 0,
   fileCount: 0,
@@ -159,6 +167,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         virtualFiles: null,
         virtualName: null,
         virtualFolders: null,
+        virtualManifest: null,
         workspaceEpoch: info.epoch,
         fileCount: info.file_count,
         isIndexing: true,
@@ -184,6 +193,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     files: string[],
     folders: string[] = [],
     name: string | null = null,
+    manifest: string | null = null,
   ) => {
     useEditorStore.setState({
       openFiles: new Map(),
@@ -191,13 +201,14 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       activeTabId: null,
       activeFilePath: null,
     });
-    const info = await tauri.openVirtualWorkspace(files, folders, name);
+    const info = await tauri.openVirtualWorkspace(files, folders, name, manifest);
     set((state) =>
       withNextWorkspaceGeneration(state, {
         root: null,
         virtualFiles: info.files,
         virtualName: info.name,
         virtualFolders: info.folders,
+        virtualManifest: info.manifest,
         workspaceEpoch: info.epoch,
         fileCount: info.files.length,
         isIndexing: false,
@@ -207,6 +218,22 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         sidebarMetadataVersion: 0,
       }),
     );
+    // Opening it put the workspace at the top of recent workspaces.
+    void tauri
+      .getRecentWorkspaces()
+      .then((recentWorkspaces) => set({ recentWorkspaces }))
+      .catch((error: unknown) => console.error("Failed to refresh recent workspaces", error));
+  },
+
+  applyVirtualInfo: (info) => {
+    if (get().virtualManifest !== info.manifest) return;
+    set({
+      virtualFiles: info.files,
+      virtualFolders: info.folders,
+      virtualName: info.name,
+      workspaceEpoch: info.epoch,
+      fileCount: info.files.length,
+    });
   },
 
   addVirtualFiles: async (files: string[], folders: string[] = []) => {
@@ -259,6 +286,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         virtualFiles: null,
         virtualName: null,
         virtualFolders: null,
+        virtualManifest: null,
         workspaceEpoch: null,
         fileCount: 0,
         directoryCache: new Map(),
@@ -285,6 +313,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         virtualFiles: null,
         virtualName: null,
         virtualFolders: null,
+        virtualManifest: null,
         workspaceEpoch: bundle.workspace.epoch,
         fileCount: bundle.workspace.file_count,
         isIndexing: true,
@@ -530,6 +559,13 @@ useEditorStore.subscribe((state, prev) => {
   });
 });
 
+/** Where this window's open tabs are saved: the folder, or the virtual
+ *  workspace's workspace file. */
+export function sessionKey(): string | null {
+  const { root, virtualManifest } = useWorkspaceStore.getState();
+  return root ?? virtualManifest;
+}
+
 // Save session whenever tabs change (debounced) and on window close
 if (typeof window !== "undefined") {
   let sessionSaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -538,19 +574,20 @@ if (typeof window !== "undefined") {
     if (state.tabs === prev.tabs && state.activeTabId === prev.activeTabId) return;
     if (sessionSaveTimer) clearTimeout(sessionSaveTimer);
     sessionSaveTimer = setTimeout(() => {
-      // A window with no folder never persists a session.
-      const root = useWorkspaceStore.getState().root;
-      if (!root) return;
+      // Keyed by the folder, or a virtual workspace's workspace file; an
+      // empty window has no session.
+      const key = sessionKey();
+      if (!key) return;
       const snapshot = getEditorSessionSnapshot(useEditorStore.getState());
-      void saveSession(root, snapshot.tabs, snapshot.activeIndex);
+      void saveSession(key, snapshot.tabs, snapshot.activeIndex);
     }, 500);
   });
 
   window.addEventListener("beforeunload", () => {
     if (sessionSaveTimer) clearTimeout(sessionSaveTimer);
-    const root = useWorkspaceStore.getState().root;
-    if (!root) return;
+    const key = sessionKey();
+    if (!key) return;
     const snapshot = getEditorSessionSnapshot(useEditorStore.getState());
-    void saveSession(root, snapshot.tabs, snapshot.activeIndex);
+    void saveSession(key, snapshot.tabs, snapshot.activeIndex);
   });
 }

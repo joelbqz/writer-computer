@@ -27,6 +27,10 @@ pub struct StartupState {
     pub open_folders: Vec<String>,
     /// Name for that virtual workspace (`writer --name`), if one was given.
     pub open_files_name: Option<String>,
+    /// A `.writerspace` file this window opens as a virtual workspace: one
+    /// opened from Finder or `writer`, or the most recent workspace restored
+    /// at launch. Mutually exclusive with `restore_bundle` and `open_files`.
+    pub open_manifest: Option<String>,
 }
 
 #[tauri::command]
@@ -69,6 +73,25 @@ pub async fn get_startup_state(
                 open_files: payload.files.clone(),
                 open_folders: payload.folders.clone(),
                 open_files_name: payload.name.clone(),
+                open_manifest: payload.manifest.clone(),
+            });
+        }
+    }
+
+    // Restoring a virtual workspace: the most recent workspace is a
+    // workspace file.
+    if startup_open.is_none() && restore_enabled {
+        if let Some(path) = recent_workspaces.first().filter(|path| {
+            crate::commands::workspace::is_manifest_workspace(path) && Path::new(path).is_file()
+        }) {
+            return Ok(StartupState {
+                settings,
+                open_manifest: Some(path.clone()),
+                recent_workspaces,
+                restore_bundle: None,
+                open_files: Vec::new(),
+                open_folders: Vec::new(),
+                open_files_name: None,
             });
         }
     }
@@ -123,5 +146,6 @@ pub async fn get_startup_state(
         open_files: Vec::new(),
         open_folders: Vec::new(),
         open_files_name: None,
+        open_manifest: None,
     })
 }

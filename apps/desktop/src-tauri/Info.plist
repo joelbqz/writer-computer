@@ -19,6 +19,18 @@
       <string>Default</string>
     </dict>
     <dict>
+      <key>CFBundleTypeExtensions</key>
+      <array>
+        <string>writerspace</string>
+      </array>
+      <key>CFBundleTypeName</key>
+      <string>Writer Workspace</string>
+      <key>CFBundleTypeRole</key>
+      <string>Editor</string>
+      <key>LSHandlerRank</key>
+      <string>Owner</string>
+    </dict>
+    <dict>
       <key>CFBundleTypeName</key>
       <string>Folder</string>
       <key>CFBundleTypeRole</key>

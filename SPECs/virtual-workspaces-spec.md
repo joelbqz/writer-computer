@@ -47,6 +47,26 @@ A folder joins a virtual workspace when it is opened as part of a group:
 
 Remove from Workspace on a folder takes the whole folder out and closes the tabs of notes inside it.
 
+## Workspace files and remembering
+
+Every virtual workspace is backed by a workspace file: `.writerspace` JSON with an optional `name` and lists of `files`, `folders` and `globs`. Paths and globs are relative to the file's folder; absolute paths work too. Globs match markdown files only, inside that folder (`*` within a folder, `**` across folders), skipping hidden and gitignored files, at most 5,000 matches.
+
+```json
+{
+  "name": "Release review",
+  "files": ["plan.md"],
+  "folders": ["specs"],
+  "globs": ["meetings/2026-*.md"]
+}
+```
+
+- **Written by someone else** (an agent, by hand): `writer review.writerspace`, Finder (Writer registers the type) or the Dock open it. The window that already has it comes forward; otherwise it opens in an empty window or a new one. The file is watched: editing it re-syncs the window (`virtual:changed`). Adding notes or folders in the window, and Remove from Workspace, write the explicit lists back (relative paths), keeping the globs as written. A note only matched by a glob can't be removed on its own; Writer says to edit the pattern.
+- **Opened from notes** (`writer a.md`, Finder, drops): Writer writes the workspace file itself, with absolute paths, in its app data (`virtual-workspaces/`), and keeps it up to date the same way.
+
+Either way the workspace file is the workspace's identity: it goes into recent workspaces (the switcher menu and the Dock menu list it by name, or "plan + 2 more"), the open tabs are saved under it like a folder's session, and when it is the most recent workspace the main window reopens it at launch, tabs and all. Writer's own workspace files are deleted (with their saved tabs) once they fall out of recent workspaces and no window has them open.
+
+Folders and files keep the rules above; a folder row's right-click also offers **New Note** and **New Folder**.
+
 ## Inside a virtual workspace
 
 - Sidebar: one flat list of the files in the order they were added, with no section titles (titles or filenames per the sidebar label setting). When two notes share a name, each shows its folder, dimmed, after the name. Clicking opens a tab; right-click offers Remove from Workspace and Reveal in Finder. Pinned, Recents and Everything are folder features and are hidden. The bottom of the sidebar shows the workspace's name, or "N notes".
@@ -71,5 +91,5 @@ Frontend: `useWorkspaceStore.virtualFiles`; the sidebar's `VirtualFilesSection`;
 
 ## Later
 
-- Remember virtual workspaces: restore at launch, list them with recent workspaces and in the Dock menu.
-- A manifest file (files, globs and folders) an agent writes that opens as a virtual workspace and stays in sync with it.
+- Globs follow files created after the workspace file was last read only when the file changes or is reopened; watching every glob root live is left out.
+- Restore every window open at quit, not just the main window's most recent workspace (same as folders today).

@@ -10,7 +10,6 @@ use crate::macos::{app_delegate, ns_string, ns_string_to_string};
 use objc2::ffi::class_addMethod;
 use objc2::runtime::{AnyClass, AnyObject, Imp, Sel};
 use objc2::{class, msg_send, sel};
-use std::path::Path;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
@@ -172,7 +171,9 @@ unsafe extern "C-unwind" fn open_recent_workspace(
         return;
     };
 
-    if let Err(err) = crate::open_new_workspace_window(app, path, None) {
+    if crate::commands::workspace::is_manifest_workspace(&path) {
+        crate::route_manifest(app, path, None);
+    } else if let Err(err) = crate::open_new_workspace_window(app, path, None) {
         eprintln!("failed to open workspace from Dock menu: {err:?}");
     }
 }
@@ -180,21 +181,12 @@ unsafe extern "C-unwind" fn open_recent_workspace(
 fn recent_workspace_menu_items(recents: &[String]) -> Vec<RecentWorkspaceMenuItem> {
     recents
         .iter()
-        .filter(|path| Path::new(path).is_dir())
+        .filter(|path| crate::commands::workspace::recent_workspace_exists(path))
         .map(|path| RecentWorkspaceMenuItem {
-            title: workspace_title(path),
+            title: crate::commands::workspace::workspace_title(path),
             path: path.clone(),
         })
         .collect()
-}
-
-fn workspace_title(path: &str) -> String {
-    Path::new(path)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .filter(|name| !name.is_empty())
-        .unwrap_or(path)
-        .to_string()
 }
 
 #[cfg(test)]
@@ -225,6 +217,6 @@ mod tests {
 
     #[test]
     fn workspace_title_falls_back_to_full_path() {
-        assert_eq!(workspace_title("/"), "/");
+        assert_eq!(crate::commands::workspace::workspace_title("/"), "/");
     }
 }

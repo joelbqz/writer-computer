@@ -7,6 +7,7 @@ import { setSidebarVisibleInThisWindow } from "@/hooks/use-sidebar";
 import { mark } from "@/lib/startup-metrics";
 import type { PendingOpenPayload } from "@/lib/tauri";
 import * as tauri from "@/lib/tauri";
+import { loadSession } from "@/lib/session";
 
 /** Apply files and folders routed to this window as a virtual workspace:
  *  start one or add them to the one it holds, then open the first file as
@@ -37,6 +38,31 @@ async function openVirtualFiles(
   }
 }
 
+/** Open a `.writerspace` file in this (empty) window and bring back the
+ *  tabs it had last time, else its first note. */
+async function openVirtualManifest(manifest: string) {
+  await useWorkspaceStore.getState().openVirtualWorkspace([], [], null, manifest);
+  const { virtualFiles, virtualFolders, expandedDirs, toggleDirectory } =
+    useWorkspaceStore.getState();
+  const files = virtualFiles ?? [];
+  const folders = virtualFolders ?? [];
+  setSidebarVisibleInThisWindow(files.length + folders.length > 1 || folders.length > 0);
+  for (const folder of folders) {
+    if (!expandedDirs.has(folder)) void toggleDirectory(folder);
+  }
+  const session = await loadSession(manifest);
+  if (session && session.tabs.length > 0) {
+    await useEditorStore.getState().restoreSession(session.tabs, session.activeIndex);
+    return;
+  }
+  const first = files[0];
+  if (first) {
+    await useEditorStore.getState().openFile(first);
+  } else {
+    useEditorStore.getState().ensureLauncherTab();
+  }
+}
+
 /** Apply an open payload. Resolves to `true` when the open landed in this
  *  window and `false` when it was delegated to another window, so the caller
  *  knows whether this window is the one to bring forward.
@@ -46,6 +72,17 @@ async function openVirtualFiles(
  *  folder with the file as a tab. */
 export async function handleOpenPayload(payload: PendingOpenPayload): Promise<boolean> {
   const { root: current, virtualFiles } = useWorkspaceStore.getState();
+
+  if (payload.manifest) {
+    // Rust only sends a workspace file to an empty window; one that filled
+    // up meanwhile hands it back to be routed again.
+    if (current || virtualFiles) {
+      await tauri.openManifest(payload.manifest);
+      return false;
+    }
+    await openVirtualManifest(payload.manifest);
+    return true;
+  }
 
   if (payload.files.length > 0 || payload.folders.length > 0) {
     // A folder window never turns into a virtual workspace. Rust only sends
@@ -82,7 +119,14 @@ export async function handleOpenPayload(payload: PendingOpenPayload): Promise<bo
 /** Open a folder picked in the app: here when the window is empty, else in
  *  its own window. */
 export async function openFolder(path: string) {
-  await handleOpenPayload({ workspace: path, file: null, files: [], folders: [], name: null });
+  await handleOpenPayload({
+    workspace: path,
+    file: null,
+    files: [],
+    folders: [],
+    name: null,
+    manifest: null,
+  });
 }
 let openTask: Promise<void> = Promise.resolve();
 
@@ -161,7 +205,9 @@ async function resolveStartup() {
       recentWorkspaces: startup.recent_workspaces,
     });
 
-    if (startup.open_files.length > 0 || startup.open_folders.length > 0) {
+    if (startup.open_manifest) {
+      await openVirtualManifest(startup.open_manifest);
+    } else if (startup.open_files.length > 0 || startup.open_folders.length > 0) {
       await openVirtualFiles(startup.open_files, startup.open_folders, startup.open_files_name);
     } else if (startup.restore_bundle) {
       await useWorkspaceStore.getState().restoreFromBundle(startup.restore_bundle);

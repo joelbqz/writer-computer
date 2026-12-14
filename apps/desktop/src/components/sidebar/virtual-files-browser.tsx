@@ -2,7 +2,9 @@ import { useCallback, useEffect, useMemo, useState, type MouseEvent } from "reac
 import { useVirtualFiles, useVirtualFolders } from "@/hooks/use-workspace";
 import { useSetting } from "@/hooks/use-settings";
 import { useOpenFile } from "@/hooks/use-tabs";
-import { useExpandedDirs, useToggleDirectory } from "@/hooks/use-file-tree";
+import { useExpandedDirs, useRefreshDirectory, useToggleDirectory } from "@/hooks/use-file-tree";
+import { getWorkspaceIdentity, isCurrentWorkspaceIdentity } from "@/hooks/workspace-api";
+import { createSidebarEntryAndRename } from "./create-sidebar-entry-and-rename";
 import { ScrollFade } from "@/components/scroll-fade";
 import { showNativeContextMenu } from "@/components/editor-area/editor-context-menu";
 import { useWorkspaceStore } from "@/stores/workspace-store";
@@ -38,6 +40,7 @@ export function VirtualFilesBrowser() {
   const openFile = useOpenFile();
   const expandedDirs = useExpandedDirs();
   const toggleDirectory = useToggleDirectory();
+  const refreshDirectory = useRefreshDirectory();
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   // Titles read from disk, so unopened notes show their heading like the
   // folder sidebar does. Until they arrive (or for a file that can't be
@@ -84,29 +87,80 @@ export function VirtualFilesBrowser() {
     [openFile],
   );
 
-  const handleContextMenu = useCallback((event: MouseEvent<HTMLElement>, entry: DirEntry) => {
-    event.preventDefault();
-    void showNativeContextMenu([
-      {
-        kind: "item",
-        id: "remove-from-workspace",
-        text: "Remove from Workspace",
-        action: () => {
-          void useWorkspaceStore.getState().removeVirtualFile(entry.path);
+  // New Note / New Folder inside a listed folder: create it, show it in the
+  // folder's tree and start renaming, as in a folder workspace.
+  const createInFolder = useCallback(
+    (folder: string, kind: tauri.SidebarEntryKind) => {
+      const identity = getWorkspaceIdentity();
+      void createSidebarEntryAndRename(kind, {
+        expandParent: async () => {
+          if (!useWorkspaceStore.getState().expandedDirs.has(folder)) {
+            await toggleDirectory(folder);
+          }
         },
-      },
-      {
-        kind: "item",
-        id: "reveal",
-        text: "Reveal in Finder",
-        action: () => {
-          void tauri.revealInFileManager(entry.path).catch((error: unknown) => {
-            console.error("Failed to reveal", error);
-          });
+        createEntry: (entryKind) => tauri.createSidebarEntry(folder, entryKind),
+        refreshRoot: () => refreshDirectory(folder),
+        startRenaming: setRenamingPath,
+        isCurrentWorkspace: () => isCurrentWorkspaceIdentity(identity),
+      }).catch((error: unknown) => {
+        window.alert(
+          `Failed to create ${kind}: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+    },
+    [refreshDirectory, toggleDirectory],
+  );
+
+  const handleContextMenu = useCallback(
+    (event: MouseEvent<HTMLElement>, entry: DirEntry) => {
+      event.preventDefault();
+      void showNativeContextMenu([
+        ...(entry.is_dir
+          ? [
+              {
+                kind: "item" as const,
+                id: "new-note",
+                text: "New Note",
+                action: () => createInFolder(entry.path, "file"),
+              },
+              {
+                kind: "item" as const,
+                id: "new-folder",
+                text: "New Folder",
+                action: () => createInFolder(entry.path, "folder"),
+              },
+              { kind: "separator" as const },
+            ]
+          : []),
+        {
+          kind: "item",
+          id: "remove-from-workspace",
+          text: "Remove from Workspace",
+          action: () => {
+            // A note matched by a pattern in the workspace file can't be
+            // removed on its own; say so rather than doing nothing.
+            useWorkspaceStore
+              .getState()
+              .removeVirtualFile(entry.path)
+              .catch((error: unknown) => {
+                window.alert(error instanceof Error ? error.message : String(error));
+              });
+          },
         },
-      },
-    ]);
-  }, []);
+        {
+          kind: "item",
+          id: "reveal",
+          text: "Reveal in Finder",
+          action: () => {
+            void tauri.revealInFileManager(entry.path).catch((error: unknown) => {
+              console.error("Failed to reveal", error);
+            });
+          },
+        },
+      ]);
+    },
+    [createInFolder],
+  );
 
   return (
     <ScrollFade className="min-h-0 flex-1 overflow-y-scroll scrollbar-none px-3">

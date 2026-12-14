@@ -67,7 +67,7 @@ pub struct WorkspaceState {
 }
 
 /// A workspace made of a list of files rather than a folder.
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 pub struct VirtualWorkspace {
     pub id: String,
     /// Given with `writer --name`; shown instead of "N notes".
@@ -75,6 +75,13 @@ pub struct VirtualWorkspace {
     pub files: Vec<PathBuf>,
     /// Folders listed in the workspace: everything under them belongs to it.
     pub folders: Vec<PathBuf>,
+    /// The `.writerspace` file backing this workspace: one the user (or an
+    /// agent) wrote, or one Writer keeps in its app data (`owned`).
+    pub manifest: PathBuf,
+    pub owned: bool,
+    /// The manifest as written; `files`, `folders` and `name` are what it
+    /// resolves to.
+    pub source: crate::manifest::Manifest,
 }
 
 impl VirtualWorkspace {
@@ -210,14 +217,12 @@ impl WorkspaceState {
     /// watcher, or `None` when the window holds no virtual workspace.
     pub fn replace_virtual_members(
         &self,
-        files: Vec<PathBuf>,
-        folders: Vec<PathBuf>,
+        updated: VirtualWorkspace,
         index: Vec<IndexedFile>,
     ) -> Option<(u64, Arc<AtomicBool>, Option<RecommendedWatcher>)> {
         let mut guard = self.virtual_files.write();
         let workspace = guard.as_mut()?;
-        workspace.files = files;
-        workspace.folders = folders;
+        *workspace = updated;
         let epoch = self.workspace_epoch.fetch_add(1, Ordering::SeqCst) + 1;
         self.cancel_index.read().store(true, Ordering::SeqCst);
         let cancel = Arc::new(AtomicBool::new(false));
@@ -381,6 +386,9 @@ impl WorkspaceState {
         *self.startup_open.lock() = Some(payload);
     }
 
+    // The payload comes back to the caller on `Err` so it can be queued
+    // instead; it's a handful of strings, so boxing it would buy nothing.
+    #[allow(clippy::result_large_err)]
     pub fn try_set_startup_open(
         &self,
         payload: PendingOpenPayload,
@@ -611,6 +619,44 @@ impl AppState {
         })
     }
 
+    /// A window whose virtual workspace (held or pending) is backed by the
+    /// manifest at `path`.
+    pub fn find_virtual_by_manifest(&self, path: &Path) -> Option<String> {
+        let map = self.windows.read();
+        map.iter()
+            .find(|(_, state)| {
+                let held = state
+                    .virtual_files
+                    .read()
+                    .as_ref()
+                    .is_some_and(|workspace| workspace.manifest == path);
+                let pending = |payload: &PendingOpenPayload| {
+                    payload
+                        .manifest
+                        .as_deref()
+                        .is_some_and(|m| Path::new(m) == path)
+                };
+                held || state.startup_open.lock().as_ref().is_some_and(pending)
+                    || state.pending_open.lock().iter().any(pending)
+            })
+            .map(|(label, _)| label.clone())
+    }
+
+    /// Manifests backing the virtual workspaces open in any window.
+    pub fn manifests_in_use(&self) -> HashSet<PathBuf> {
+        self.windows
+            .read()
+            .values()
+            .filter_map(|state| {
+                state
+                    .virtual_files
+                    .read()
+                    .as_ref()
+                    .map(|workspace| workspace.manifest.clone())
+            })
+            .collect()
+    }
+
     /// A window whose virtual workspace lists a folder holding `file`.
     pub fn find_virtual_containing(&self, file: &Path) -> Option<String> {
         let map = self.windows.read();
@@ -752,6 +798,7 @@ mod tests {
             name: Some("Review".into()),
             files: vec![PathBuf::from("/n/a.md"), PathBuf::from("/n/b.md")],
             folders: vec![],
+            ..Default::default()
         });
         let pending = app_state.get_or_create("pending");
         pending.set_startup_open(PendingOpenPayload::virtual_files(
@@ -782,6 +829,28 @@ mod tests {
     }
 
     #[test]
+    fn find_virtual_by_manifest_matches_held_and_pending_manifests() {
+        let app_state = AppState::new();
+        let held = app_state.get_or_create("held");
+        *held.virtual_files.write() = Some(VirtualWorkspace {
+            manifest: PathBuf::from("/n/a.writerspace"),
+            ..Default::default()
+        });
+        let pending = app_state.get_or_create("pending");
+        pending.set_startup_open(PendingOpenPayload {
+            manifest: Some("/n/b.writerspace".into()),
+            ..Default::default()
+        });
+        let find = |p: &str| app_state.find_virtual_by_manifest(Path::new(p));
+        assert_eq!(find("/n/a.writerspace").as_deref(), Some("held"));
+        assert_eq!(find("/n/b.writerspace").as_deref(), Some("pending"));
+        assert_eq!(find("/n/c.writerspace"), None);
+        assert!(app_state
+            .manifests_in_use()
+            .contains(Path::new("/n/a.writerspace")));
+    }
+
+    #[test]
     fn find_virtual_by_name_matches_held_and_pending_names() {
         let app_state = AppState::new();
         let held = app_state.get_or_create("held");
@@ -790,6 +859,7 @@ mod tests {
             name: Some("Review".into()),
             files: vec![PathBuf::from("/n/a.md")],
             folders: vec![],
+            ..Default::default()
         });
         let pending = app_state.get_or_create("pending");
         pending.set_startup_open(PendingOpenPayload::virtual_files(

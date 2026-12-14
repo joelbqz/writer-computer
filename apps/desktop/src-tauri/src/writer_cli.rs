@@ -17,7 +17,7 @@ const EXIT_RUNTIME: u8 = 3;
 pub const USAGE: &str = "\
 Usage: writer [--add] [--name NAME] [PATH...]
 
-Open folders or markdown files in the Writer desktop app.
+Open folders, markdown files or workspace files in the Writer desktop app.
 
 Markdown files given together open as one virtual workspace: a new window
 whose sidebar lists exactly those files. A folder on its own opens as a
@@ -26,8 +26,9 @@ workspace instead, and everything inside it can be searched and linked.
 Running the same command again brings that window forward.
 
 Arguments:
-  PATH              Directory or .md/.markdown/.mdx file to open. If omitted,
-                    Writer launches with no target.
+  PATH              Directory, .md/.markdown/.mdx file, or .writerspace
+                    workspace file to open. If omitted, Writer launches with
+                    no target.
 
 Options:
   -a, --add         Add the files and folders to an existing virtual
@@ -39,6 +40,24 @@ Options:
   -h, --help        Print this help and exit.
   -V, --version     Print version and exit.
 
+Workspace files:
+  A .writerspace file is JSON describing a virtual workspace, with paths and
+  globs relative to the file's folder:
+
+    {
+      \"name\": \"Release review\",
+      \"files\": [\"plan.md\", \"notes/risks.md\"],
+      \"folders\": [\"specs\"],
+      \"globs\": [\"meetings/2026-*.md\"]
+    }
+
+  Every field is optional. Globs match markdown files only, inside the file's
+  folder (* stays in one folder, ** crosses folders). The window stays in
+  sync with the file: edit it and the window follows; add or remove notes in
+  the window and the file is updated. Writer remembers virtual workspaces
+  opened from files the same way, so they come back at launch and in recent
+  workspaces.
+
 Examples:
   writer .                                      Open the current folder
   writer plan.md notes.md                       Open two notes in a new window
@@ -46,6 +65,7 @@ Examples:
   writer --name \"Release review\" a.md b.md      The same, with a name
   writer --add --name \"Release review\" c.md     Add a note to that window
   writer --add c.md docs/                       Add to the window used last
+  writer review.writerspace                     Open a workspace file
 
 Environment:
   WRITER_APP_PATH   Override the path to the Writer bundle (macOS) or
@@ -312,8 +332,9 @@ fn canonical_target(payload: &PendingOpenPayload) -> PathBuf {
         .file
         .as_deref()
         .or(payload.workspace.as_deref())
+        .or(payload.manifest.as_deref())
         .map(PathBuf::from)
-        .expect("classify always sets exactly one of file or workspace")
+        .expect("classify always sets one of file, workspace or manifest")
 }
 
 fn fail_usage(err: ParseError) {

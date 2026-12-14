@@ -163,6 +163,9 @@ export interface VirtualWorkspaceInfo {
   files: string[];
   /** Listed folders: everything under them is part of the workspace. */
   folders: string[];
+  /** The `.writerspace` file backing the workspace; also its key for
+   *  recent workspaces and the saved session. */
+  manifest: string;
   epoch: number;
 }
 
@@ -171,8 +174,22 @@ export function openVirtualWorkspace(
   files: string[],
   folders: string[] = [],
   name: string | null = null,
+  manifest: string | null = null,
 ): Promise<VirtualWorkspaceInfo> {
-  return invoke("open_virtual_workspace", { files, folders, name });
+  return invoke("open_virtual_workspace", { files, folders, name, manifest });
+}
+
+/** Open a `.writerspace` file (a recent workspace) with the same rules as a
+ *  Finder open: the window that has it comes forward, else it opens in an
+ *  empty window or a new one. */
+export function openManifest(path: string): Promise<void> {
+  return invoke("open_manifest", { path });
+}
+
+/** Menu titles for recent workspaces: folder names, or workspace files'
+ *  names. */
+export function workspaceTitles(paths: string[]): Promise<string[]> {
+  return invoke("workspace_titles", { paths });
 }
 
 export function addVirtualFiles(
@@ -301,6 +318,8 @@ export interface PendingOpenPayload {
   folders: string[];
   /** Name for a virtual workspace started from `files` (`writer --name`). */
   name: string | null;
+  /** A `.writerspace` file to open as a virtual workspace. */
+  manifest: string | null;
 }
 
 export function takePendingOpen(): Promise<PendingOpenPayload | null> {
@@ -322,6 +341,9 @@ export interface StartupState {
   /** Name for that virtual workspace (`writer --name`), if one was given. */
   open_files_name: string | null;
   open_folders: string[];
+  /** A `.writerspace` file to open as a virtual workspace (from Finder,
+   *  `writer`, or restoring the most recent workspace). */
+  open_manifest: string | null;
 }
 
 export function getStartupState(): Promise<StartupState> {

@@ -49,6 +49,12 @@ export function useFileWatcher() {
       });
     });
 
+    // A virtual workspace's workspace file changed on disk: its members
+    // follow.
+    const unlistenVirtual = listen<tauri.VirtualWorkspaceInfo>("virtual:changed", (event) => {
+      useWorkspaceStore.getState().applyVirtualInfo(event.payload);
+    });
+
     const unlistenIndexComplete = listen<IndexCompletePayload>("index:complete", (event) => {
       if (isWorkspaceEventCurrent(event.payload.workspace, currentWorkspaceIdentity())) {
         useWorkspaceStore.setState((state) => ({
@@ -109,6 +115,7 @@ export function useFileWatcher() {
 
     return () => {
       void unlistenFile.then((fn) => fn());
+      void unlistenVirtual.then((fn) => fn());
       void unlistenIndexComplete.then((fn) => fn());
       void unlistenSidebarMetadata.then((fn) => fn());
       void unlistenSettings.then((fn) => fn());
