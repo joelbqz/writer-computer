@@ -42,6 +42,8 @@ tauri-plugin-webdriver = { version = "0.2", optional = true }
 # dependency graph does not grow — both are already resolved in Cargo.lock.
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls-no-provider"] }
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
+# 2.5 requires a newer tauri than the one locked here; lift the pin with a tauri bump.
+tauri-plugin-window-state = "~2.4.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.4"
