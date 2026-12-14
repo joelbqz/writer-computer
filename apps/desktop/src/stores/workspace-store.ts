@@ -15,6 +15,9 @@ interface WorkspaceState {
   virtualFiles: string[] | null;
   /** The virtual workspace's name (`writer --name`), if it has one. */
   virtualName: string | null;
+  /** The virtual workspace's listed folders (`null` with no virtual
+   *  workspace). Everything under them is part of the workspace. */
+  virtualFolders: string[] | null;
   workspaceEpoch: number | null;
   workspaceGeneration: number;
   fileCount: number;
@@ -29,9 +32,13 @@ interface WorkspaceState {
   openWorkspace: (path: string) => Promise<void>;
   /** Make this window a virtual workspace of `files`, replacing whatever
    *  it held. */
-  openVirtualWorkspace: (files: string[], name?: string | null) => Promise<void>;
-  /** Add files to this window's virtual workspace. */
-  addVirtualFiles: (files: string[]) => Promise<void>;
+  openVirtualWorkspace: (
+    files: string[],
+    folders?: string[],
+    name?: string | null,
+  ) => Promise<void>;
+  /** Add files and folders to this window's virtual workspace. */
+  addVirtualFiles: (files: string[], folders?: string[]) => Promise<void>;
   /** Take a file out of this window's virtual workspace (the file stays). */
   removeVirtualFile: (path: string) => Promise<void>;
   /** Hydrate from a prefetched `RestoreWorkspaceResponse` (startup cold-path
@@ -103,6 +110,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   root: null,
   virtualFiles: null,
   virtualName: null,
+  virtualFolders: null,
   workspaceEpoch: null,
   workspaceGeneration: 0,
   fileCount: 0,
@@ -150,6 +158,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         root: info.root,
         virtualFiles: null,
         virtualName: null,
+        virtualFolders: null,
         workspaceEpoch: info.epoch,
         fileCount: info.file_count,
         isIndexing: true,
@@ -171,19 +180,24 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     useEditorStore.getState().ensureLauncherTab();
   },
 
-  openVirtualWorkspace: async (files: string[], name: string | null = null) => {
+  openVirtualWorkspace: async (
+    files: string[],
+    folders: string[] = [],
+    name: string | null = null,
+  ) => {
     useEditorStore.setState({
       openFiles: new Map(),
       tabs: [],
       activeTabId: null,
       activeFilePath: null,
     });
-    const info = await tauri.openVirtualWorkspace(files, name);
+    const info = await tauri.openVirtualWorkspace(files, folders, name);
     set((state) =>
       withNextWorkspaceGeneration(state, {
         root: null,
         virtualFiles: info.files,
         virtualName: info.name,
+        virtualFolders: info.folders,
         workspaceEpoch: info.epoch,
         fileCount: info.files.length,
         isIndexing: false,
@@ -195,19 +209,35 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     );
   },
 
-  addVirtualFiles: async (files: string[]) => {
+  addVirtualFiles: async (files: string[], folders: string[] = []) => {
     if (!get().virtualFiles) return;
-    const info = await tauri.addVirtualFiles(files);
-    set({ virtualFiles: info.files, workspaceEpoch: info.epoch, fileCount: info.files.length });
+    const info = await tauri.addVirtualFiles(files, folders);
+    set({
+      virtualFiles: info.files,
+      virtualFolders: info.folders,
+      workspaceEpoch: info.epoch,
+      fileCount: info.files.length,
+    });
   },
 
   removeVirtualFile: async (path: string) => {
     if (!get().virtualFiles) return;
+    const wasFolder = get().virtualFolders?.includes(path) ?? false;
     const info = await tauri.removeVirtualFile(path);
-    set({ virtualFiles: info.files, workspaceEpoch: info.epoch, fileCount: info.files.length });
-    // The sidebar lists every note open in a virtual workspace (see the
-    // subscription below), so a removed note's tabs close with it.
-    useEditorStore.getState().removePathReferences(path);
+    set({
+      virtualFiles: info.files,
+      virtualFolders: info.folders,
+      workspaceEpoch: info.epoch,
+      fileCount: info.files.length,
+    });
+    // The sidebar shows every note open in a virtual workspace (see the
+    // subscription below), so a removed note's tabs, or the tabs of notes in
+    // a removed folder, close with it.
+    if (wasFolder) {
+      useEditorStore.getState().removePathsWithPrefix(path);
+    } else {
+      useEditorStore.getState().removePathReferences(path);
+    }
   },
 
   closeWorkspace: async () => {
@@ -228,6 +258,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         root: null,
         virtualFiles: null,
         virtualName: null,
+        virtualFolders: null,
         workspaceEpoch: null,
         fileCount: 0,
         directoryCache: new Map(),
@@ -253,6 +284,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
         root: bundle.workspace.root,
         virtualFiles: null,
         virtualName: null,
+        virtualFolders: null,
         workspaceEpoch: bundle.workspace.epoch,
         fileCount: bundle.workspace.file_count,
         isIndexing: true,
@@ -481,7 +513,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
 // Recent workspaces are hydrated by resolveStartup() via get_startup_state before the first render.
 
-// Single write path keeping a virtual workspace's list in step with its tabs:
+// Single write path keeping a virtual workspace's members in step with its tabs:
 // a note that becomes active in it (followed link, back/forward, a search
 // result) joins the list, so it shows in the sidebar and is watched for
 // outside changes like the rest. Registered unconditionally (no SSR here) so
@@ -489,8 +521,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 useEditorStore.subscribe((state, prev) => {
   const path = state.activeFilePath;
   if (!path || path === prev.activeFilePath) return;
-  const { virtualFiles, addVirtualFiles } = useWorkspaceStore.getState();
+  const { virtualFiles, virtualFolders, addVirtualFiles } = useWorkspaceStore.getState();
   if (!virtualFiles || virtualFiles.includes(path)) return;
+  // Notes inside a listed folder already belong to the workspace.
+  if (virtualFolders?.some((folder) => path.startsWith(`${folder}/`))) return;
   addVirtualFiles([path]).catch((error: unknown) => {
     console.error("Failed to add a note to the virtual workspace", error);
   });

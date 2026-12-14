@@ -96,9 +96,11 @@ export function useFileTreeContextMenus({
             }
           })();
         },
-        onTogglePin: () => {
-          togglePinnedFile(entry.path);
-        },
+        onTogglePin: workspaceRoot
+          ? () => {
+              togglePinnedFile(entry.path);
+            }
+          : undefined,
         onCopyRelativePath: () => {
           void writeText(relative);
         },

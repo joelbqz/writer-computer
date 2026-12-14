@@ -17,7 +17,7 @@ import {
 } from "@codemirror/autocomplete";
 import { convertFileSrc } from "@tauri-apps/api/core";
 import * as tauri from "@/lib/tauri";
-import { getFileName, getFileStem, getParentDir } from "@/lib/paths";
+import { getFileStem } from "@/lib/paths";
 import { getVirtualFiles, getWorkspaceRoot, hasWorkspaceIndex } from "@/hooks/workspace-api";
 import type { SearchResult } from "@/types/fs";
 import * as editorApi from "@/hooks/editor-api";
@@ -266,22 +266,6 @@ function wikiLinkDecorations(getFilePath: () => string) {
 // Autocomplete
 // ---------------------------------------------------------------------------
 
-/** A virtual workspace's notes as search results, in sidebar order, shown
- *  as `folder/name.md` like its search index. */
-function virtualFileResults(files: string[]): SearchResult[] {
-  return files.map((path) => {
-    const filename = getFileName(path);
-    const folder = getFileName(getParentDir(path));
-    return {
-      path,
-      filename,
-      relative_path: folder ? `${folder}/${filename}` : filename,
-      score: 0,
-      match_indices: [],
-    };
-  });
-}
-
 async function wikiLinkCompletions(context: CompletionContext): Promise<CompletionResult | null> {
   const match = context.matchBefore(/\[\[([^\]#^|]*)/);
   if (!match) return null;
@@ -293,15 +277,15 @@ async function wikiLinkCompletions(context: CompletionContext): Promise<Completi
   if (!context.state.selection.main.empty) return null;
   if (!hasWorkspaceIndex()) return null;
 
-  // An empty `[[` lists every note of a virtual workspace (its whole index
-  // is the notes in the sidebar). A folder workspace stays hidden until the
-  // user types a character: listing a whole vault would be noise.
-  const virtualFiles = getVirtualFiles();
+  // An empty `[[` lists a virtual workspace's notes (its index is what the
+  // sidebar shows: listed files, then the notes inside listed folders). A
+  // folder workspace stays hidden until the user types a character: listing
+  // a whole vault would be noise.
   let results: SearchResult[];
   if (query.trim()) {
     results = await tauri.fuzzySearch(query, 20);
-  } else if (virtualFiles) {
-    results = virtualFileResults(virtualFiles);
+  } else if (getVirtualFiles()) {
+    results = await tauri.fuzzySearch("", 50);
   } else {
     return null;
   }

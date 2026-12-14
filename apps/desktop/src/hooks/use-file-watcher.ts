@@ -74,15 +74,24 @@ export function useFileWatcher() {
       const { path, workspace } = event.payload;
       if (!isWorkspaceEventCurrent(workspace, currentWorkspaceIdentity())) return;
       if (WATCHER_DEBUG) console.debug("[watcher] fs:directory-changed", path);
-      const { root, expandedDirs, invalidatePath, refreshDirectory, bumpSidebarMetadataVersion } =
-        useWorkspaceStore.getState();
+      const {
+        root,
+        virtualFolders,
+        expandedDirs,
+        invalidatePath,
+        refreshDirectory,
+        bumpSidebarMetadataVersion,
+      } = useWorkspaceStore.getState();
       bumpSidebarMetadataVersion();
+      // A virtual workspace's listed folders are tree roots like a folder
+      // workspace's root.
+      const isRoot = (dir: string) => dir === root || (virtualFolders?.includes(dir) ?? false);
 
       // For visible directories (expanded or root), refresh in-place so the
       // old entries stay visible until new data arrives.  Calling
       // invalidatePath first would delete the cache, causing the tree to
       // flash empty while the async refresh is in flight.
-      if (expandedDirs.has(path) || path === root) {
+      if (expandedDirs.has(path) || isRoot(path)) {
         void refreshDirectory(path);
       } else {
         invalidatePath(path);
@@ -90,7 +99,7 @@ export function useFileWatcher() {
 
       const parent = path.substring(0, path.lastIndexOf("/"));
       if (parent) {
-        if (expandedDirs.has(parent) || parent === root) {
+        if (expandedDirs.has(parent) || isRoot(parent)) {
           void refreshDirectory(parent);
         } else {
           invalidatePath(parent);

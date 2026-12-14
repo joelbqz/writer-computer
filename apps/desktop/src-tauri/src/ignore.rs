@@ -93,6 +93,19 @@ impl WorkspaceIgnore {
         Self { gitignores }
     }
 
+    /// One matcher for several roots (the folders of a virtual workspace):
+    /// each root's `.gitignore` files, still deepest scope first. Scopes
+    /// never leak across roots, since a rule only applies under its own
+    /// directory.
+    pub fn load_many(roots: &[PathBuf]) -> Self {
+        let mut gitignores: Vec<ScopedGitignore> = roots
+            .iter()
+            .flat_map(|root| Self::load(root).gitignores)
+            .collect();
+        gitignores.sort_by_key(|s| std::cmp::Reverse(s.scope.components().count()));
+        Self { gitignores }
+    }
+
     /// Check whether `path` should be hidden from the sidebar, watcher, and
     /// search.
     ///
@@ -136,6 +149,16 @@ mod tests {
     use super::*;
     use std::fs;
     use tempfile::TempDir;
+
+    #[test]
+    fn load_many_applies_each_roots_rules_only_under_that_root() {
+        let a = TempDir::new().unwrap();
+        let b = TempDir::new().unwrap();
+        fs::write(a.path().join(".gitignore"), "drafts/\n").unwrap();
+        let ignore = WorkspaceIgnore::load_many(&[a.path().to_path_buf(), b.path().to_path_buf()]);
+        assert!(ignore.is_ignored(&a.path().join("drafts"), true));
+        assert!(!ignore.is_ignored(&b.path().join("drafts"), true));
+    }
 
     fn touch(path: &Path, content: &str) {
         if let Some(parent) = path.parent() {

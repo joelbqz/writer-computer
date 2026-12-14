@@ -26,13 +26,16 @@ use std::path::{Path, PathBuf};
 ///
 /// - `workspace` (+ optional `file`): open that folder, with the file as a
 ///   tab;
-/// - `files`: add these files to this window's virtual workspace, starting
-///   one when the window has none (see `SPECs/virtual-workspaces-spec.md`).
+/// - `files` / `folders`: add these to this window's virtual workspace,
+///   starting one when the window has none (see
+///   `SPECs/virtual-workspaces-spec.md`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct PendingOpenPayload {
     pub workspace: Option<String>,
     pub file: Option<String>,
     pub files: Vec<String>,
+    /// Folders joining a virtual workspace along with `files`.
+    pub folders: Vec<String>,
     /// Name for a virtual workspace started from `files` (`writer --name`).
     pub name: Option<String>,
 }
@@ -46,12 +49,18 @@ impl PendingOpenPayload {
         }
     }
 
-    pub fn virtual_files(files: Vec<String>, name: Option<String>) -> Self {
+    pub fn virtual_files(files: Vec<String>, folders: Vec<String>, name: Option<String>) -> Self {
         Self {
             files,
+            folders,
             name,
             ..Self::default()
         }
+    }
+
+    /// True when this payload opens or extends a virtual workspace.
+    pub fn is_virtual(&self) -> bool {
+        !self.files.is_empty() || !self.folders.is_empty()
     }
 }
 

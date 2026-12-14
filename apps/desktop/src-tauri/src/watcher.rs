@@ -685,23 +685,33 @@ pub fn start_watcher(
     Ok(watcher)
 }
 
-/// Start a lightweight watcher for the files of a virtual workspace. Watches
-/// each file's *parent directory* non-recursively: watching the file inode
-/// directly would break on atomic temp+rename saves — Writer's own
-/// `write_file_impl` and most editors replace the inode, and the watch would
-/// die with the old one. Only events whose path is one of the files are
-/// forwarded; there is no index maintenance, no ignore matching, and no
-/// directory-change fan-out.
+/// Start the watcher for a virtual workspace: its listed files and folders.
+///
+/// Listed files are watched through their *parent directory*,
+/// non-recursively: watching the file inode directly would break on atomic
+/// temp+rename saves — Writer's own `write_file_impl` and most editors
+/// replace the inode, and the watch would die with the old one. Only events
+/// for the listed files themselves are forwarded.
+///
+/// Listed folders are watched recursively, like a folder workspace: hidden
+/// and `.gitignore`d paths are skipped, the search index follows markdown
+/// files coming and going, the tree re-reads the directories that changed,
+/// and open notes reload when edited elsewhere. Events carry no workspace
+/// identity; the epoch check below drops batches from a watcher the window
+/// has moved on from.
 pub fn start_files_watcher(
     app_handle: AppHandle,
     window_label: String,
     files: &[std::path::PathBuf],
+    folders: &[std::path::PathBuf],
     epoch: u64,
 ) -> Result<RecommendedWatcher, notify::Error> {
     let watched: std::collections::HashSet<std::path::PathBuf> = files.iter().cloned().collect();
+    let folders: Vec<std::path::PathBuf> = folders.to_vec();
     let mut parents: Vec<std::path::PathBuf> = files
         .iter()
         .filter_map(|file| file.parent().map(Path::to_path_buf))
+        .filter(|parent| !folders.iter().any(|folder| parent.starts_with(folder)))
         .collect();
     parents.sort();
     parents.dedup();
@@ -717,10 +727,14 @@ pub fn start_files_watcher(
     for parent in &parents {
         watcher.watch(parent, RecursiveMode::NonRecursive)?;
     }
+    for folder in &folders {
+        watcher.watch(folder, RecursiveMode::Recursive)?;
+    }
     wlog!(
-        "files watcher started for {} files in {} folders",
+        "virtual watcher started for {} files in {} folders, {} listed folders",
         watched.len(),
-        parents.len()
+        parents.len(),
+        folders.len()
     );
 
     let handle = app_handle;
@@ -733,7 +747,7 @@ pub fn start_files_watcher(
             match rx.recv_timeout(Duration::from_millis(DEBOUNCE_MS)) {
                 Ok(Ok(event)) => pending.push(event),
                 Ok(Err(err)) => {
-                    wlog!("file watcher recv err: {err:?}");
+                    wlog!("virtual watcher recv err: {err:?}");
                     continue;
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
@@ -748,39 +762,102 @@ pub fn start_files_watcher(
                 break;
             };
 
-            // Drop the batch if the window's files changed or it moved on to
-            // a folder (epoch bump on every watch target switch).
+            // Drop the batch if the window's members changed or it moved on
+            // to a folder (epoch bump on every watch target switch).
             if state.workspace_epoch.load(Ordering::SeqCst) != epoch {
                 pending.clear();
                 last_emit = Instant::now();
                 continue;
             }
 
+            let emit_file = |path: &Path, kind: &str| {
+                let _ = handle.emit_to(
+                    label.clone(),
+                    "fs:file-changed",
+                    &FileChangeEvent {
+                        path: path.to_string_lossy().to_string(),
+                        kind: kind.to_string(),
+                        workspace: None,
+                    },
+                );
+            };
+            let mut changed_dirs: std::collections::BTreeSet<std::path::PathBuf> =
+                std::collections::BTreeSet::new();
+            let mut rebuild_ignore = false;
+
             for event in pending.drain(..) {
                 let Some(kind_str) = event_kind_str(&event.kind) else {
                     continue;
                 };
                 for path in &event.paths {
-                    if !watched.contains(path) {
+                    if watched.contains(path) {
+                        if is_self_write(&state, path) {
+                            continue;
+                        }
+                        wlog!(
+                            "emit fs:file-changed (virtual) kind={kind_str} {}",
+                            path.display()
+                        );
+                        emit_file(path, kind_str);
                         continue;
                     }
-                    if is_self_write(&state, path) {
+                    let Some(folder) = folders.iter().find(|folder| path.starts_with(folder))
+                    else {
+                        continue;
+                    };
+                    if should_ignore(path, folder) {
                         continue;
                     }
-                    wlog!(
-                        "emit fs:file-changed (virtual) kind={kind_str} {}",
-                        path.display()
+                    if is_gitignore_path(path) {
+                        rebuild_ignore = true;
+                        continue;
+                    }
+                    let is_folder_event = matches!(
+                        event.kind,
+                        EventKind::Remove(notify::event::RemoveKind::Folder)
+                            | EventKind::Create(notify::event::CreateKind::Folder)
                     );
-                    let _ = handle.emit_to(
-                        label.clone(),
-                        "fs:file-changed",
-                        &FileChangeEvent {
-                            path: path.to_string_lossy().to_string(),
-                            kind: kind_str.to_string(),
-                            workspace: None,
-                        },
-                    );
+                    let is_dir = is_folder_event || path.is_dir();
+                    if is_workspace_ignored(&state, path, is_dir) || is_self_write(&state, path) {
+                        continue;
+                    }
+
+                    if is_dir {
+                        if path.exists() {
+                            add_virtual_subtree(&state, folder, path);
+                        } else {
+                            remove_virtual_subtree(&state, path);
+                        }
+                        changed_dirs.insert(path.clone());
+                    } else if crate::markdown::is_markdown_path(path) {
+                        if path.exists() {
+                            upsert_virtual_file(&state, folder, path);
+                        } else {
+                            remove_virtual_subtree(&state, path);
+                        }
+                        emit_file(path, kind_str);
+                    } else {
+                        continue;
+                    }
+                    if let Some(parent) = path.parent() {
+                        changed_dirs.insert(parent.to_path_buf());
+                    }
                 }
+            }
+
+            for dir in changed_dirs {
+                let _ = handle.emit_to(
+                    label.clone(),
+                    "fs:directory-changed",
+                    &FileChangeEvent {
+                        path: dir.to_string_lossy().to_string(),
+                        kind: "modified".to_string(),
+                        workspace: None,
+                    },
+                );
+            }
+            if rebuild_ignore {
+                spawn_virtual_ignore_rebuild(handle.clone(), label.clone(), folders.clone(), epoch);
             }
 
             last_emit = Instant::now();
@@ -790,6 +867,82 @@ pub fn start_files_watcher(
     Ok(watcher)
 }
 
+/// Add or refresh one markdown file inside a listed folder in the index.
+fn upsert_virtual_file(state: &WorkspaceState, folder: &Path, path: &Path) {
+    let modified_at = crate::commands::fs::modified_time(path);
+    {
+        let mut index = state.file_index.write();
+        match index.iter_mut().find(|file| file.path == path) {
+            Some(file) => file.modified_at = modified_at,
+            None => {
+                let mut file = discovered_file(path, modified_at);
+                file.relative_path =
+                    crate::commands::workspace::virtual_folder_relative(folder, path);
+                index.push(file);
+            }
+        }
+    }
+    crate::state::register_ancestors(&mut state.dirs_with_markdown.write(), path, folder);
+    state.file_index_revision.fetch_add(1, Ordering::SeqCst);
+    state.invalidate_recent_files_cache();
+}
+
+/// Index every markdown file under a directory that appeared inside a
+/// listed folder (a folder moved or copied in brings no per-file events).
+fn add_virtual_subtree(state: &WorkspaceState, folder: &Path, dir: &Path) {
+    for file in discover_subtree(dir) {
+        upsert_virtual_file(state, folder, &file.path);
+    }
+}
+
+/// Drop a removed file, or everything under a removed directory, from the
+/// index.
+fn remove_virtual_subtree(state: &WorkspaceState, path: &Path) {
+    let before = state.file_index.read().len();
+    state
+        .file_index
+        .write()
+        .retain(|file| !file.path.starts_with(path));
+    state
+        .dirs_with_markdown
+        .write()
+        .retain(|dir| !dir.starts_with(path));
+    if state.file_index.read().len() != before {
+        state.file_index_revision.fetch_add(1, Ordering::SeqCst);
+        state.invalidate_recent_files_cache();
+    }
+}
+
+/// Reload the listed folders' `.gitignore` rules after one changed, then have
+/// their trees re-read.
+fn spawn_virtual_ignore_rebuild(
+    handle: AppHandle,
+    window_label: String,
+    folders: Vec<std::path::PathBuf>,
+    epoch: u64,
+) {
+    std::thread::spawn(move || {
+        let matcher = Arc::new(WorkspaceIgnore::load_many(&folders));
+        let Some(state) = handle.state::<AppState>().get(&window_label) else {
+            return;
+        };
+        if state.workspace_epoch.load(Ordering::SeqCst) != epoch {
+            return;
+        }
+        *state.workspace_ignore.write() = Some(matcher);
+        for folder in &folders {
+            let _ = handle.emit_to(
+                window_label.clone(),
+                "fs:directory-changed",
+                FileChangeEvent {
+                    path: folder.to_string_lossy().to_string(),
+                    kind: "modified".to_string(),
+                    workspace: None,
+                },
+            );
+        }
+    });
+}
 /// Rebuild the workspace gitignore matcher on a one-shot background thread,
 /// then swap it in and nudge the sidebar to re-read. Keeps the watcher's
 /// event loop free while the tree walk runs.

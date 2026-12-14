@@ -20,17 +20,19 @@ Usage: writer [--add] [--name NAME] [PATH...]
 Open folders or markdown files in the Writer desktop app.
 
 Markdown files given together open as one virtual workspace: a new window
-whose sidebar lists exactly those files. Each folder opens as its own
-workspace. Running the same command again brings that window forward.
+whose sidebar lists exactly those files. A folder on its own opens as a
+folder workspace; given with files, --add or --name it joins the virtual
+workspace instead, and everything inside it can be searched and linked.
+Running the same command again brings that window forward.
 
 Arguments:
   PATH              Directory or .md/.markdown/.mdx file to open. If omitted,
                     Writer launches with no target.
 
 Options:
-  -a, --add         Add the files to an existing virtual workspace instead of
-                    opening a new one: the one named NAME with --name, else
-                    the one used last.
+  -a, --add         Add the files and folders to an existing virtual
+                    workspace instead of opening a new one: the one named
+                    NAME with --name, else the one used last.
   -n, --name NAME   Name the virtual workspace; the name shows in its
                     sidebar. With --add, add to the workspace with this name,
                     starting it if none has it yet.
@@ -40,15 +42,15 @@ Options:
 Examples:
   writer .                                      Open the current folder
   writer plan.md notes.md                       Open two notes in a new window
+  writer plan.md specs/                         A note and a whole folder
   writer --name \"Release review\" a.md b.md      The same, with a name
   writer --add --name \"Release review\" c.md     Add a note to that window
-  writer --add c.md                             Add to the window used last
+  writer --add c.md docs/                       Add to the window used last
 
 Environment:
   WRITER_APP_PATH   Override the path to the Writer bundle (macOS) or
                     binary (Linux/Windows). Useful for development builds.
-";
-/// Version embedded at compile time from the Cargo package.
+";/// Version embedded at compile time from the Cargo package.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// What the parser pulled out of argv.

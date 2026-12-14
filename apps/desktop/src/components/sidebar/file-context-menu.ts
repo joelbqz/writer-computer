@@ -20,7 +20,9 @@ export interface FileContextMenuHandlers {
   isPinned?: boolean;
   onOpen: () => void;
   onOpenInNewTab: () => void;
-  onTogglePin: () => void;
+  /** Absent where pinning doesn't apply (a virtual workspace: pins belong
+   *  to a folder workspace). */
+  onTogglePin?: () => void;
   onDuplicate: () => void;
   onCopyRelativePath: () => void;
   onCopyAbsolutePath: () => void;
@@ -48,12 +50,16 @@ export function buildFileMenuItemsSpec(
       text: "Open in new tab",
       action: handlers.onOpenInNewTab,
     },
-    {
-      kind: "item",
-      id: "toggle-pin",
-      text: handlers.isPinned ? "Unpin" : "Pin",
-      action: handlers.onTogglePin,
-    },
+    ...(handlers.onTogglePin
+      ? [
+          {
+            kind: "item" as const,
+            id: "toggle-pin" as const,
+            text: handlers.isPinned ? "Unpin" : "Pin",
+            action: handlers.onTogglePin,
+          },
+        ]
+      : []),
     { kind: "separator" },
     { kind: "item", id: "duplicate", text: "Duplicate", action: handlers.onDuplicate },
     { kind: "separator" },
