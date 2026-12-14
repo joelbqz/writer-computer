@@ -50,7 +50,8 @@ Examples:
 Environment:
   WRITER_APP_PATH   Override the path to the Writer bundle (macOS) or
                     binary (Linux/Windows). Useful for development builds.
-";/// Version embedded at compile time from the Cargo package.
+";
+/// Version embedded at compile time from the Cargo package.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// What the parser pulled out of argv.
