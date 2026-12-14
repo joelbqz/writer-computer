@@ -23,6 +23,23 @@ Open a `.md`, `.markdown` or `.mdx` file with Writer, from Finder, by dragging i
 
 Folders can join too: `writer plan.md specs/` opens a note and the whole `specs` folder in one window, `writer --add docs/` adds a folder to the window you used last, and dragging a folder onto such a window adds it. A folder shows as an expandable tree in the sidebar, and search and `[[` links cover every note inside it. `writer specs/` on its own still opens the folder as a workspace of its own.
 
+These windows are remembered: they're listed in the workspace menu at the bottom of the sidebar and in the Dock menu, reopen with the tabs you had, and the most recent one comes back when Writer starts.
+
+### Workspace files
+
+A `.writerspace` file describes such a window, so a script or an AI agent can hand you a set of notes. It's JSON, with paths and patterns relative to the file:
+
+```json
+{
+  "name": "Release review",
+  "files": ["plan.md", "notes/risks.md"],
+  "folders": ["specs"],
+  "globs": ["meetings/2026-*.md"]
+}
+```
+
+Every field is optional. Patterns match markdown notes inside the file's folder (`*` stays in one folder, `**` crosses folders). Open it with `writer review.writerspace` or by double-clicking it. The window keeps up with the file: change the file and the window follows; add or remove notes in the window and the file is updated. A note that only a pattern brings in has to be removed by changing the pattern.
+
 To see the rest of the folder a note lives in, run **Open Note's Folder** from the command palette: its vault or git repository (or else its own folder) opens as a workspace.
 
 ## What Writer does with your files
@@ -46,6 +63,7 @@ writer todo.md          # open one note
 writer a.md b.md        # open several notes in one window
 writer --add c.md       # add a note to the window you used last
 writer plan.md specs/   # a note and a whole folder in one window
+writer review.writerspace   # open a workspace file
 writer --name "Review" a.md b.md   # name the window's set of notes
 writer --add --name "Review" c.md  # add to the window named "Review"
 ```

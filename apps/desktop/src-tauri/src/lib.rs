@@ -6,6 +6,7 @@ mod error;
 mod ignore;
 #[cfg(target_os = "macos")]
 mod macos;
+mod manifest;
 mod markdown;
 pub mod open_target;
 mod state;
@@ -55,6 +56,8 @@ pub enum OpenMode {
 struct OpenRequest {
     folders: Vec<String>,
     files: Vec<String>,
+    /// `.writerspace` files: each opens as its own virtual workspace.
+    manifests: Vec<String>,
     /// `writer --name`: names a new virtual workspace, or with `--add`
     /// picks the one to add to.
     name: Option<String>,
@@ -78,9 +81,14 @@ fn classify_paths<P: AsRef<Path>>(paths: impl IntoIterator<Item = P>) -> OpenReq
         let Some(payload) = resolve_path(path.as_ref()) else {
             continue;
         };
-        match (payload.workspace, payload.file) {
-            (Some(folder), _) if !request.folders.contains(&folder) => request.folders.push(folder),
-            (None, Some(file)) if !request.files.contains(&file) => request.files.push(file),
+        match (payload.workspace, payload.file, payload.manifest) {
+            (Some(folder), _, _) if !request.folders.contains(&folder) => {
+                request.folders.push(folder)
+            }
+            (None, Some(file), _) if !request.files.contains(&file) => request.files.push(file),
+            (None, None, Some(manifest)) if !request.manifests.contains(&manifest) => {
+                request.manifests.push(manifest)
+            }
             _ => {}
         }
     }
@@ -284,6 +292,31 @@ pub(crate) fn route_files(
     }
 }
 
+/// Open a `.writerspace` file: bring forward the window that already has
+/// it, else open it in an empty window (`origin`, the main window while it
+/// starts, or another empty one), else in a new window.
+pub(crate) fn route_manifest(app: &tauri::AppHandle, manifest: String, origin: Option<&str>) {
+    let app_state = app.state::<AppState>();
+    if let Some(label) = app_state.find_virtual_by_manifest(Path::new(&manifest)) {
+        if let Some(window) = app.get_webview_window(&label) {
+            reveal_window(&window);
+        }
+        return;
+    }
+    let payload = PendingOpenPayload {
+        manifest: Some(manifest),
+        ..PendingOpenPayload::default()
+    };
+    match pick_virtual_target(app, OpenMode::New, origin) {
+        Some(label) => deliver_open(app, &label, payload),
+        None => {
+            if let Err(err) = open_virtual_window_with(app, payload) {
+                eprintln!("failed to open a workspace file: {err:?}");
+            }
+        }
+    }
+}
+
 /// Route a folder opened from outside the app (Finder, the Dock, a
 /// `writer` link): the window that has it, else the main window while it
 /// starts or sits hidden, else a new window.
@@ -316,6 +349,9 @@ fn route_folder(app: &tauri::AppHandle, workspace: String) {
 
 /// Open a request that came from outside any window.
 fn route_request(app: &tauri::AppHandle, mode: OpenMode, request: OpenRequest) {
+    for manifest in &request.manifests {
+        route_manifest(app, manifest.clone(), None);
+    }
     if request.groups_folders(mode) {
         route_files(
             app,
@@ -375,6 +411,9 @@ fn attach_window_handlers(app: &tauri::AppHandle, window: &WebviewWindow) {
                 .state::<AppState>()
                 .get(&label)
                 .is_some_and(|state| state.virtual_files.read().is_some());
+            for manifest in &request.manifests {
+                route_manifest(&handle, manifest.clone(), Some(&label));
+            }
             if holds_virtual {
                 // Everything dropped on a virtual workspace joins it.
                 route_files(
@@ -467,11 +506,19 @@ pub(crate) fn open_virtual_window(
     folders: Vec<String>,
     name: Option<String>,
 ) -> Result<(), AppError> {
+    open_virtual_window_with(app, PendingOpenPayload::virtual_files(files, folders, name))
+}
+
+/// Open a new window that starts on `payload`, a virtual workspace open.
+fn open_virtual_window_with(
+    app: &tauri::AppHandle,
+    payload: PendingOpenPayload,
+) -> Result<(), AppError> {
     let label = format!("w-{}", uuid::Uuid::new_v4().simple());
     let app_state = app.state::<AppState>();
     let state = app_state.get_or_create(&label);
     init_window_settings(app, &state)?;
-    state.set_startup_open(PendingOpenPayload::virtual_files(files, folders, name));
+    state.set_startup_open(payload);
     // Count it as the most recent window now, so files opened before it
     // first gets focus (quick successive `writer --add`) join it.
     app_state.note_focused(&label);
@@ -920,6 +967,8 @@ pub fn run() {
             commands::workspace::open_virtual_workspace,
             commands::workspace::add_virtual_files,
             commands::workspace::remove_virtual_file,
+            commands::workspace::open_manifest,
+            commands::workspace::workspace_titles,
             commands::fonts::list_system_fonts,
             commands::recents::record_recent_file,
             commands::recents::remove_recent_file,
@@ -1012,7 +1061,7 @@ mod open_parsing_tests {
     #[test]
     fn open_args_default_to_add_and_take_the_last_mode_flag() {
         let (_dir, _root, a, b) = fixture();
-        let (mode, request) = parse_open_args(&[a.clone()]);
+        let (mode, request) = parse_open_args(std::slice::from_ref(&a));
         assert_eq!(mode, OpenMode::Add);
         assert_eq!(request.files, vec![a.clone()]);
 
@@ -1038,6 +1087,16 @@ mod open_parsing_tests {
 
         let (_, request) = parse_open_args(&["--name=".into(), a]);
         assert_eq!(request.name, None);
+    }
+
+    #[test]
+    fn classify_paths_picks_out_workspace_files() {
+        let (_dir, root, a, _b) = fixture();
+        let manifest = format!("{root}/review.writerspace");
+        std::fs::write(&manifest, "{}").unwrap();
+        let request = classify_paths([&manifest, &a, &manifest]);
+        assert_eq!(request.manifests, vec![manifest]);
+        assert_eq!(request.files, vec![a]);
     }
 
     #[test]

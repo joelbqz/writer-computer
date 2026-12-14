@@ -699,17 +699,24 @@ pub fn start_watcher(
 /// and open notes reload when edited elsewhere. Events carry no workspace
 /// identity; the epoch check below drops batches from a watcher the window
 /// has moved on from.
+///
+/// `manifest`, when given, is the user's `.writerspace` file backing the
+/// workspace: a change to it made outside this window re-syncs the members
+/// (`reload_virtual_manifest`).
 pub fn start_files_watcher(
     app_handle: AppHandle,
     window_label: String,
     files: &[std::path::PathBuf],
     folders: &[std::path::PathBuf],
+    manifest: Option<&Path>,
     epoch: u64,
 ) -> Result<RecommendedWatcher, notify::Error> {
     let watched: std::collections::HashSet<std::path::PathBuf> = files.iter().cloned().collect();
     let folders: Vec<std::path::PathBuf> = folders.to_vec();
+    let manifest: Option<std::path::PathBuf> = manifest.map(Path::to_path_buf);
     let mut parents: Vec<std::path::PathBuf> = files
         .iter()
+        .chain(manifest.iter())
         .filter_map(|file| file.parent().map(Path::to_path_buf))
         .filter(|parent| !folders.iter().any(|folder| parent.starts_with(folder)))
         .collect();
@@ -784,12 +791,19 @@ pub fn start_files_watcher(
             let mut changed_dirs: std::collections::BTreeSet<std::path::PathBuf> =
                 std::collections::BTreeSet::new();
             let mut rebuild_ignore = false;
+            let mut reload_manifest = false;
 
             for event in pending.drain(..) {
                 let Some(kind_str) = event_kind_str(&event.kind) else {
                     continue;
                 };
                 for path in &event.paths {
+                    if manifest.as_deref() == Some(path.as_path()) {
+                        if path.exists() && !is_self_write(&state, path) {
+                            reload_manifest = true;
+                        }
+                        continue;
+                    }
                     if watched.contains(path) {
                         if is_self_write(&state, path) {
                             continue;
@@ -858,6 +872,10 @@ pub fn start_files_watcher(
             }
             if rebuild_ignore {
                 spawn_virtual_ignore_rebuild(handle.clone(), label.clone(), folders.clone(), epoch);
+            }
+            if reload_manifest {
+                // Replaces this watcher; the loop ends once the old one drops.
+                crate::commands::workspace::reload_virtual_manifest(&handle, &label);
             }
 
             last_emit = Instant::now();

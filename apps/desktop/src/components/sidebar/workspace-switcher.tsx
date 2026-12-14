@@ -2,6 +2,7 @@ import { useRef } from "react";
 import { useCloseWorkspace, useWorkspace } from "@/hooks/use-workspace";
 import * as tauri from "@/lib/tauri";
 import { openFolder } from "@/hooks/use-open-drop";
+import { isWorkspaceFilePath } from "@/lib/paths";
 import {
   showNativeContextMenu,
   type MenuItemSpec,
@@ -21,7 +22,8 @@ function describeVirtualMembers(notes: number, folders: number): string {
 }
 
 export function WorkspaceSwitcher() {
-  const { root, virtualFiles, virtualName, virtualFolders, recentWorkspaces } = useWorkspace();
+  const { root, virtualFiles, virtualName, virtualFolders, virtualManifest, recentWorkspaces } =
+    useWorkspace();
   const closeWorkspace = useCloseWorkspace();
   const buttonRef = useRef<HTMLButtonElement>(null);
 
@@ -40,19 +42,24 @@ export function WorkspaceSwitcher() {
   }
 
   async function showMenu() {
-    const others = recentWorkspaces.filter((p) => p !== root);
+    const current = root ?? virtualManifest;
+    const others = recentWorkspaces.filter((p) => p !== current);
     const items: MenuItemSpec[] = [];
+    // Workspace files are titled by their name (or notes); folders by name.
+    const titles = await tauri
+      .workspaceTitles(others)
+      .catch(() => others.map((path) => getFolderName(path)));
 
-    for (const path of others) {
+    others.forEach((path, index) => {
       items.push({
         kind: "item",
         id: `switch:${path}`,
-        text: getFolderName(path),
+        text: titles[index] ?? getFolderName(path),
         action: () => {
-          void openFolder(path);
+          void (isWorkspaceFilePath(path) ? tauri.openManifest(path) : openFolder(path));
         },
       });
-    }
+    });
     if (others.length > 0) {
       items.push({ kind: "separator" });
     }

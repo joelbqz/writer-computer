@@ -809,6 +809,7 @@ mod tests {
             name: None,
             files: vec![inside.clone()],
             folders: vec![],
+            ..Default::default()
         };
         let entries = read_virtual_file_entries_impl(
             vec![

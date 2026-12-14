@@ -14,7 +14,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEditorStore } from "../src/stores/editor-store";
 import { useSettingsStore } from "../src/stores/settings-store";
 import { useUIStore } from "../src/stores/ui-store";
-import { useWorkspaceStore } from "../src/stores/workspace-store";
+import { sessionKey, useWorkspaceStore } from "../src/stores/workspace-store";
 import { isSidebarVisibleNow, toggleSidebar } from "../src/hooks/use-sidebar";
 import { toggleTheme } from "../src/hooks/use-theme";
 import { createPendingOpenDrainer, handleOpenPayload } from "../src/hooks/use-open-drop";
@@ -944,6 +944,7 @@ describe("handleOpenPayload", () => {
       files: [],
       folders: [],
       name: null,
+      manifest: null,
     });
     expect(tabPaths()).toEqual(["/ws/a.md"]);
   });
@@ -956,6 +957,7 @@ describe("handleOpenPayload", () => {
       file: null,
       files: ["/anywhere/note.md"],
       name: null,
+      manifest: null,
     });
 
     expect(mockedInvoke).toHaveBeenCalledWith("open_files", { paths: ["/anywhere/note.md"] });
@@ -978,6 +980,7 @@ describe("handleOpenPayload", () => {
       files: ["/anywhere/a.md"],
       folders: [],
       name: null,
+      manifest: null,
     });
 
     expect(useWorkspaceStore.getState().virtualFiles).toEqual(["/anywhere/a.md"]);
@@ -1001,6 +1004,7 @@ describe("handleOpenPayload", () => {
       file: null,
       files: ["/n/a.md", "/n/b.md"],
       name: null,
+      manifest: null,
     });
 
     expect(useWorkspaceStore.getState().virtualFiles).toEqual(["/n/a.md", "/n/b.md"]);
@@ -1025,12 +1029,14 @@ describe("handleOpenPayload", () => {
       files: ["/n/a.md"],
       folders: [],
       name: "Review",
+      manifest: null,
     });
 
     expect(mockedInvoke).toHaveBeenCalledWith("open_virtual_workspace", {
       files: ["/n/a.md"],
       folders: [],
       name: "Review",
+      manifest: null,
     });
     expect(useWorkspaceStore.getState().virtualName).toBe("Review");
   });
@@ -1051,6 +1057,7 @@ describe("handleOpenPayload", () => {
       files: ["/m/c.md"],
       folders: [],
       name: null,
+      manifest: null,
     });
 
     expect(mockedInvoke).toHaveBeenCalledWith("add_virtual_files", {
@@ -1117,6 +1124,7 @@ describe("handleOpenPayload", () => {
       files: [],
       folders: ["/n/specs"],
       name: null,
+      manifest: null,
     });
 
     const state = useWorkspaceStore.getState();
@@ -1164,6 +1172,89 @@ describe("handleOpenPayload", () => {
     expect(useWorkspaceStore.getState().virtualFolders).toEqual([]);
   });
 
+  test("a workspace file opens with its members and brings back its saved tabs", async () => {
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "open_virtual_workspace")
+        return {
+          id: "v",
+          name: "Review",
+          files: ["/n/a.md", "/n/b.md"],
+          folders: [],
+          manifest: (args as { manifest: string }).manifest,
+          epoch: 3,
+        };
+      if (command === "load_session")
+        return {
+          tabs: [{ location: { kind: "file", path: "/n/b.md" }, back: [], forward: [] }],
+          active_index: 0,
+        };
+      if (command === "read_file")
+        return { path: (args as { path: string }).path, content: "x", modified_at: 1 };
+      if (command === "get_recent_workspaces") return ["/n/review.writerspace"];
+      return undefined;
+    });
+    useSettingsStore.setState((state) => ({
+      settings: { ...state.settings, "workspace.restore-open-files": true },
+    }));
+    useWorkspaceStore.setState({ root: null, virtualFiles: null, virtualManifest: null });
+
+    const landed = await handleOpenPayload({
+      workspace: null,
+      file: null,
+      files: [],
+      folders: [],
+      name: null,
+      manifest: "/n/review.writerspace",
+    });
+
+    expect(landed).toBe(true);
+    const state = useWorkspaceStore.getState();
+    expect(state.virtualManifest).toBe("/n/review.writerspace");
+    expect(state.virtualName).toBe("Review");
+    await vi.waitFor(() => expect(tabPaths()).toEqual(["/n/b.md"]));
+    expect(sessionKey()).toBe("/n/review.writerspace");
+  });
+
+  test("a workspace file sent to a window that filled up is routed again", async () => {
+    mockedInvoke.mockResolvedValue(undefined);
+    useWorkspaceStore.setState({ root: "/ws", virtualFiles: null });
+
+    const landed = await handleOpenPayload({
+      workspace: null,
+      file: null,
+      files: [],
+      folders: [],
+      name: null,
+      manifest: "/n/review.writerspace",
+    });
+
+    expect(landed).toBe(false);
+    expect(mockedInvoke).toHaveBeenCalledWith("open_manifest", { path: "/n/review.writerspace" });
+  });
+
+  test("a workspace file change on disk updates the members of the window that has it", () => {
+    useWorkspaceStore.setState({
+      root: null,
+      virtualFiles: ["/n/a.md"],
+      virtualFolders: [],
+      virtualManifest: "/n/review.writerspace",
+    });
+    const info = {
+      id: "v",
+      name: "Renamed",
+      files: ["/n/a.md", "/n/c.md"],
+      folders: ["/n/specs"],
+      epoch: 9,
+    };
+    useWorkspaceStore.getState().applyVirtualInfo({ ...info, manifest: "/other.writerspace" });
+    expect(useWorkspaceStore.getState().virtualFiles).toEqual(["/n/a.md"]);
+    useWorkspaceStore.getState().applyVirtualInfo({ ...info, manifest: "/n/review.writerspace" });
+    const state = useWorkspaceStore.getState();
+    expect(state.virtualFiles).toEqual(["/n/a.md", "/n/c.md"]);
+    expect(state.virtualFolders).toEqual(["/n/specs"]);
+    expect(state.virtualName).toBe("Renamed");
+  });
+
   test("a folder opened on a virtual workspace window gets its own window", async () => {
     mockedInvoke.mockResolvedValue(undefined);
     useWorkspaceStore.setState({ root: null, virtualFiles: ["/n/a.md"] });
@@ -1174,6 +1265,7 @@ describe("handleOpenPayload", () => {
       files: [],
       folders: [],
       name: null,
+      manifest: null,
     });
 
     expect(mockedInvoke).toHaveBeenCalledWith("open_workspace_in_new_window", {
@@ -1198,6 +1290,7 @@ describe("handleOpenPayload", () => {
       files: [],
       folders: [],
       name: null,
+      manifest: null,
     });
 
     expect(useWorkspaceStore.getState().root).toBe("/vault");
@@ -1213,6 +1306,7 @@ describe("handleOpenPayload", () => {
       files: [],
       folders: [],
       name: null,
+      manifest: null,
     });
 
     expect(mockedInvoke).toHaveBeenCalledWith("open_workspace_in_new_window", {

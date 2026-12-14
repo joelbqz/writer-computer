@@ -1,6 +1,6 @@
 import { ok, strictEqual, deepStrictEqual } from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -415,5 +415,79 @@ describe("virtual workspaces", () => {
       timeoutMsg: `docs folder missing: ${JSON.stringify(await sidebarFiles())}`,
     });
     deepStrictEqual(await windowSet(), handles, "no new window");
+  });
+
+  it("a .writerspace file opens as a workspace and stays in sync with it", async () => {
+    const dir = join(base, "agent-ws");
+    mkdirSync(join(dir, "meetings"), { recursive: true });
+    writeFileSync(join(dir, "brief.md"), "# Brief\n");
+    writeFileSync(join(dir, "meetings/2026-01.md"), "# January\n");
+    writeFileSync(join(dir, "meetings/2026-02.md"), "# February\n");
+    writeFileSync(join(dir, "meetings/notes.txt"), "not markdown\n");
+    const manifest = join(dir, "review.writerspace");
+    writeFileSync(
+      manifest,
+      JSON.stringify({ name: "Agent review", files: ["brief.md"], globs: ["meetings/*.md"] }),
+    );
+
+    openLink("new", [manifest]);
+    await switchToWindowNamed("Agent review");
+    await browser.waitUntil(
+      async () => {
+        const rows = await sidebarFiles();
+        return ["Brief", "January", "February"].every((title) => rows.includes(title));
+      },
+      { timeout: 10_000, timeoutMsg: `rows: ${JSON.stringify(await sidebarFiles())}` },
+    );
+    await screenshot("08-workspace-file");
+
+    // Edited on disk (by an agent, say): the window follows.
+    writeFileSync(join(dir, "extra.md"), "# Extra\n");
+    writeFileSync(
+      manifest,
+      JSON.stringify({ name: "Agent review", files: ["brief.md", "extra.md"], globs: [] }),
+    );
+    await browser.waitUntil(
+      async () => {
+        const rows = await sidebarFiles();
+        return rows.includes("Extra") && !rows.includes("January");
+      },
+      { timeout: 10_000, timeoutMsg: `after edit: ${JSON.stringify(await sidebarFiles())}` },
+    );
+
+    // Added in the window: written into the file, relative to it.
+    writeFileSync(join(dir, "later.md"), "# Later\n");
+    await invoke("add_virtual_files", { files: [join(dir, "later.md")], folders: [] });
+    const saved = JSON.parse(readFileSync(manifest, "utf8"));
+    deepStrictEqual(saved.files, ["brief.md", "extra.md", "later.md"]);
+    strictEqual(saved.name, "Agent review");
+
+    // Opening the same file again brings this window forward.
+    const handles = await windowSet();
+    openLink("new", [manifest]);
+    await browser.pause(1500);
+    deepStrictEqual(await windowSet(), handles, "no new window");
+  });
+
+  it("a workspace opened from notes is remembered with its tabs", async () => {
+    const one = note("remember/one.md", "Remember one");
+    const two = note("remember/two.md", "Remember two");
+    openLink("new", [one, two], "Remembered");
+    await switchToWindowNamed("Remembered");
+    await $(".cm-editor").waitForExist({ timeout: 10_000 });
+
+    const recents = await invoke("get_recent_workspaces");
+    const manifest = recents[0];
+    ok(manifest.endsWith(".writerspace"), `most recent is ${manifest}`);
+    deepStrictEqual(await invoke("workspace_titles", { paths: [manifest] }), ["Remembered"]);
+
+    // Its tabs are saved under the workspace file.
+    await browser.waitUntil(
+      async () => {
+        const session = await invoke("load_session", { workspaceRoot: manifest });
+        return Boolean(session?.tabs?.some((tab) => tab.location.path === one));
+      },
+      { timeout: 10_000, timeoutMsg: "no session saved for the workspace file" },
+    );
   });
 });

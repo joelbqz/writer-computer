@@ -208,6 +208,11 @@ export function getFileStem(path: string): string {
   return name.slice(0, lastDot);
 }
 
+/** A `.writerspace` workspace file (as opposed to a folder). */
+export function isWorkspaceFilePath(path: string): boolean {
+  return path.toLowerCase().endsWith(".writerspace");
+}
+
 export function getFileName(path: string): string {
   const lastSlash = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
   return path.slice(lastSlash + 1);

@@ -704,7 +704,9 @@ pub fn get_recent_workspaces(app: tauri::AppHandle) -> Vec<String> {
 pub fn remove_recent_workspace(path: String, app: tauri::AppHandle) -> Result<(), AppError> {
     let mut recents = load_recent_workspaces(&app).unwrap_or_default();
     recents.retain(|p| p != &path);
-    save_recent_workspaces_list(&app, &recents)
+    save_recent_workspaces_list(&app, &recents)?;
+    prune_owned_manifests(&app, &recents);
+    Ok(())
 }
 
 fn recent_workspaces_path(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
@@ -730,7 +732,9 @@ fn save_recent_workspace(app: &tauri::AppHandle, workspace_path: &str) -> Result
     recents.retain(|p| p != workspace_path);
     recents.insert(0, workspace_path.to_string());
     recents.truncate(10); // Keep max 10 recent workspaces
-    save_recent_workspaces_list(app, &recents)
+    save_recent_workspaces_list(app, &recents)?;
+    prune_owned_manifests(app, &recents);
+    Ok(())
 }
 
 fn save_recent_workspaces_list(app: &tauri::AppHandle, recents: &[String]) -> Result<(), AppError> {
@@ -815,12 +819,15 @@ pub fn open_note_folder(path: String, app: tauri::AppHandle) -> Result<(), AppEr
 }
 
 /// What the frontend learns about this window's virtual workspace.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct VirtualWorkspaceInfo {
     pub id: String,
     pub name: Option<String>,
     pub files: Vec<String>,
     pub folders: Vec<String>,
+    /// The `.writerspace` file backing the workspace; also its key for
+    /// recents and the saved session.
+    pub manifest: String,
     pub epoch: u64,
 }
 
@@ -972,11 +979,15 @@ fn start_virtual_watcher(
     workspace: &crate::state::VirtualWorkspace,
     epoch: u64,
 ) {
+    // Writer's own manifests only change through Writer; the user's are
+    // watched so edits made elsewhere (by hand, by an agent) sync in.
+    let manifest = (!workspace.owned).then_some(workspace.manifest.as_path());
     match crate::watcher::start_files_watcher(
         app.clone(),
         label.to_string(),
         &workspace.files,
         &workspace.folders,
+        manifest,
         epoch,
     ) {
         Ok(watcher) => {
@@ -1006,75 +1017,187 @@ fn virtual_info(workspace: &crate::state::VirtualWorkspace, epoch: u64) -> Virtu
         name: workspace.name.clone(),
         files: paths_to_strings(&workspace.files),
         folders: paths_to_strings(&workspace.folders),
+        manifest: workspace.manifest.to_string_lossy().into_owned(),
         epoch,
     }
 }
 
-/// Turn this window into a virtual workspace holding `files` and `folders`,
+/// Where Writer keeps the manifests of virtual workspaces opened from files.
+pub(crate) fn owned_manifest_dir(app: &tauri::AppHandle) -> Result<PathBuf, AppError> {
+    let dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| AppError::Io(e.to_string()))?
+        .join("virtual-workspaces");
+    std::fs::create_dir_all(&dir)?;
+    Ok(dir.canonicalize().unwrap_or(dir))
+}
+
+/// A virtual workspace from its manifest: resolve the members, drop covered
+/// ones, take the name.
+fn build_virtual_workspace(
+    id: String,
+    manifest: PathBuf,
+    owned: bool,
+    source: crate::manifest::Manifest,
+) -> crate::state::VirtualWorkspace {
+    let resolved = crate::manifest::resolve(&manifest, &source);
+    let (mut files, mut folders) = (resolved.files, resolved.folders);
+    normalize_members(&mut files, &mut folders);
+    crate::state::VirtualWorkspace {
+        id,
+        name: source
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .map(str::to_string),
+        files,
+        folders,
+        manifest,
+        owned,
+        source,
+    }
+}
+
+/// Write a workspace's manifest, marking it as this window's own write so
+/// the watcher doesn't sync it back in.
+fn write_virtual_manifest(
+    state: &WorkspaceState,
+    workspace: &crate::state::VirtualWorkspace,
+) -> Result<(), AppError> {
+    crate::watcher::record_write(state, &workspace.manifest);
+    crate::manifest::write(&workspace.manifest, &workspace.source)
+}
+
+/// Turn this window into a virtual workspace: the manifest at `manifest`, or
+/// a new one (kept in Writer's app data) holding `files` and `folders`,
 /// optionally named (`writer --name`).
 #[tauri::command]
 pub fn open_virtual_workspace(
     files: Vec<String>,
     folders: Option<Vec<String>>,
     name: Option<String>,
+    manifest: Option<String>,
     webview: tauri::Webview,
     app: tauri::AppHandle,
 ) -> Result<VirtualWorkspaceInfo, AppError> {
-    let paths: Vec<String> = files
-        .into_iter()
-        .chain(folders.unwrap_or_default())
-        .collect();
-    let (mut files, mut folders) = canonical_members(&paths);
-    normalize_members(&mut files, &mut folders);
-    if files.is_empty() && folders.is_empty() {
-        return Err(AppError::NotFound(
-            "no markdown files or folders to open".into(),
-        ));
-    }
     let label = webview.label();
     let state = app.state::<AppState>().get_or_create(label);
-    let workspace = crate::state::VirtualWorkspace {
-        id: uuid::Uuid::new_v4().simple().to_string(),
-        name: name.filter(|name| !name.trim().is_empty()),
-        files,
-        folders,
+    let owned_dir = owned_manifest_dir(&app)?;
+    let id = uuid::Uuid::new_v4().simple().to_string();
+
+    let workspace = match manifest {
+        Some(path) => {
+            let path = PathBuf::from(&path)
+                .canonicalize()
+                .map_err(|_| AppError::NotFound(path.clone()))?;
+            let source = crate::manifest::read(&path)?;
+            let owned = path.parent() == Some(owned_dir.as_path());
+            build_virtual_workspace(id, path, owned, source)
+        }
+        None => {
+            let paths: Vec<String> = files
+                .into_iter()
+                .chain(folders.unwrap_or_default())
+                .collect();
+            let (mut files, mut folders) = canonical_members(&paths);
+            normalize_members(&mut files, &mut folders);
+            if files.is_empty() && folders.is_empty() {
+                return Err(AppError::NotFound(
+                    "no markdown files or folders to open".into(),
+                ));
+            }
+            let path = owned_dir.join(format!("{id}.{}", crate::manifest::MANIFEST_EXTENSION));
+            let mut source = crate::manifest::Manifest {
+                name: name.filter(|name| !name.trim().is_empty()),
+                ..Default::default()
+            };
+            crate::manifest::add(&mut source, &path, true, &files, &folders);
+            let workspace = build_virtual_workspace(id, path, true, source);
+            write_virtual_manifest(&state, &workspace)?;
+            workspace
+        }
     };
+
     let (epoch, cancel, old_runtime) =
         state.transition_to_virtual(workspace.clone(), virtual_index(&workspace.files));
     drop_workspace_runtime_off_thread(old_runtime);
     start_virtual_watcher(&app, label, &state, &workspace, epoch);
     spawn_virtual_folder_index(&app, label, workspace.folders.clone(), epoch, cancel);
+    // Remembered like a folder: recents, the Dock menu, restore at launch.
+    let _ = save_recent_workspace(&app, &workspace.manifest.to_string_lossy());
     Ok(virtual_info(&workspace, epoch))
 }
 
-fn update_virtual_members(
+/// Swap in a rebuilt virtual workspace: new epoch, watcher and folder index.
+fn install_virtual_update(
     app: &tauri::AppHandle,
     label: &str,
-    change: impl FnOnce(&mut Vec<PathBuf>, &mut Vec<PathBuf>),
+    state: &WorkspaceState,
+    workspace: crate::state::VirtualWorkspace,
 ) -> Result<VirtualWorkspaceInfo, AppError> {
-    let state = app.state::<AppState>().get_or_create(label);
-    let mut workspace = state
-        .virtual_files
-        .read()
-        .clone()
-        .ok_or(AppError::NoWorkspace)?;
-    change(&mut workspace.files, &mut workspace.folders);
-    normalize_members(&mut workspace.files, &mut workspace.folders);
     let (epoch, cancel, old_watcher) = state
-        .replace_virtual_members(
-            workspace.files.clone(),
-            workspace.folders.clone(),
-            virtual_index(&workspace.files),
-        )
+        .replace_virtual_members(workspace.clone(), virtual_index(&workspace.files))
         .ok_or(AppError::NoWorkspace)?;
     drop_watcher_off_thread(old_watcher);
-    start_virtual_watcher(app, label, &state, &workspace, epoch);
+    start_virtual_watcher(app, label, state, &workspace, epoch);
     spawn_virtual_folder_index(app, label, workspace.folders.clone(), epoch, cancel);
     Ok(virtual_info(&workspace, epoch))
 }
 
+/// Edit this window's virtual workspace through its manifest: apply
+/// `change`, save the manifest, resolve the members again.
+fn update_virtual_members(
+    app: &tauri::AppHandle,
+    label: &str,
+    change: impl FnOnce(&mut crate::manifest::Manifest, &Path, bool) -> Result<(), AppError>,
+) -> Result<VirtualWorkspaceInfo, AppError> {
+    let state = app.state::<AppState>().get_or_create(label);
+    let current = state
+        .virtual_files
+        .read()
+        .clone()
+        .ok_or(AppError::NoWorkspace)?;
+    let mut source = current.source.clone();
+    change(&mut source, &current.manifest, current.owned)?;
+    let workspace = build_virtual_workspace(current.id, current.manifest, current.owned, source);
+    write_virtual_manifest(&state, &workspace)?;
+    install_virtual_update(app, label, &state, workspace)
+}
+
+/// Re-read this window's manifest after it changed on disk and apply it.
+/// Called by the watcher; tells the frontend with `virtual:changed`.
+pub(crate) fn reload_virtual_manifest(app: &tauri::AppHandle, label: &str) {
+    let Some(state) = app.state::<AppState>().get(label) else {
+        return;
+    };
+    let Some(current) = state.virtual_files.read().clone() else {
+        return;
+    };
+    let source = match crate::manifest::read(&current.manifest) {
+        Ok(source) => source,
+        // A half-written or broken file: keep what's open until it's fixed.
+        Err(err) => {
+            eprintln!("ignoring unreadable workspace file: {err}");
+            return;
+        }
+    };
+    let workspace = build_virtual_workspace(current.id, current.manifest, current.owned, source);
+    if workspace == *state.virtual_files.read().as_ref().unwrap_or(&workspace) {
+        return;
+    }
+    match install_virtual_update(app, label, &state, workspace) {
+        Ok(info) => {
+            let _ = app.emit_to(label, "virtual:changed", info);
+        }
+        Err(err) => eprintln!("failed to apply workspace file change: {err:?}"),
+    }
+}
+
 /// Add files and folders to this window's virtual workspace (ones already
-/// in it, or inside a listed folder, are left as they are).
+/// in it, or inside a listed folder, are left as they are). They are written
+/// into its manifest.
 #[tauri::command]
 pub fn add_virtual_files(
     files: Vec<String>,
@@ -1087,22 +1210,15 @@ pub fn add_virtual_files(
         .chain(folders.unwrap_or_default())
         .collect();
     let (added_files, added_folders) = canonical_members(&paths);
-    update_virtual_members(&app, webview.label(), |files, folders| {
-        for file in added_files {
-            if !files.contains(&file) {
-                files.push(file);
-            }
-        }
-        for folder in added_folders {
-            if !folders.contains(&folder) {
-                folders.push(folder);
-            }
-        }
+    update_virtual_members(&app, webview.label(), |source, manifest, owned| {
+        crate::manifest::add(source, manifest, owned, &added_files, &added_folders);
+        Ok(())
     })
 }
 
-/// Take a file or folder out of this window's virtual workspace. Nothing on
-/// disk is touched.
+/// Take a file or folder out of this window's virtual workspace (and its
+/// manifest). Nothing else on disk is touched. A file only matched by one of
+/// the manifest's globs can't be removed on its own.
 #[tauri::command]
 pub fn remove_virtual_file(
     path: String,
@@ -1110,12 +1226,88 @@ pub fn remove_virtual_file(
     app: tauri::AppHandle,
 ) -> Result<VirtualWorkspaceInfo, AppError> {
     let target = PathBuf::from(&path);
-    update_virtual_members(&app, webview.label(), |files, folders| {
-        files.retain(|file| *file != target);
-        folders.retain(|folder| *folder != target);
+    update_virtual_members(&app, webview.label(), |source, manifest, _| {
+        crate::manifest::remove(source, manifest, &target)
     })
 }
 
+/// Open a `.writerspace` file picked or remembered in the app (recent
+/// workspaces) with the same rules as a Finder open.
+#[tauri::command]
+pub fn open_manifest(path: String, webview: tauri::Webview, app: tauri::AppHandle) {
+    crate::route_manifest(&app, path, Some(webview.label()));
+}
+
+/// Is `path` a workspace file rather than a folder?
+pub(crate) fn is_manifest_workspace(path: &str) -> bool {
+    crate::manifest::is_manifest_path(Path::new(path))
+}
+
+/// The title of a recent workspace for menus: a folder's name, or a
+/// manifest's name (or a summary of its notes).
+pub(crate) fn workspace_title(path: &str) -> String {
+    let as_path = Path::new(path);
+    if is_manifest_workspace(path) {
+        if let Ok(manifest) = crate::manifest::read(as_path) {
+            return crate::manifest::title(as_path, &manifest);
+        }
+    }
+    as_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or(path)
+        .to_string()
+}
+
+/// Titles for recent workspaces, in order.
+#[tauri::command]
+pub fn workspace_titles(paths: Vec<String>) -> Vec<String> {
+    paths.iter().map(|path| workspace_title(path)).collect()
+}
+
+/// Whether a recent workspace can still be opened: an existing folder or
+/// workspace file.
+pub(crate) fn recent_workspace_exists(path: &str) -> bool {
+    let as_path = Path::new(path);
+    as_path.is_dir() || (is_manifest_workspace(path) && as_path.is_file())
+}
+
+/// Delete Writer's own manifests (and their saved sessions) that are no
+/// longer in recent workspaces nor open in any window.
+fn prune_owned_manifests(app: &tauri::AppHandle, recents: &[String]) {
+    let Ok(dir) = owned_manifest_dir(app) else {
+        return;
+    };
+    let in_use = app.state::<AppState>().manifests_in_use();
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    let mut removed = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !crate::manifest::is_manifest_path(&path) || in_use.contains(&path) {
+            continue;
+        }
+        let key = path.to_string_lossy().into_owned();
+        if recents.contains(&key) {
+            continue;
+        }
+        if std::fs::remove_file(&path).is_ok() {
+            removed.push(key);
+        }
+    }
+    if removed.is_empty() {
+        return;
+    }
+    let state = app.state::<AppState>();
+    let _guard = state.sessions_file_lock.lock();
+    let mut sessions = load_all_sessions(app);
+    for key in &removed {
+        sessions.remove(key);
+    }
+    let _ = save_all_sessions(app, &sessions);
+}
 #[cfg(test)]
 mod virtual_member_tests {
     use super::*;
@@ -1150,6 +1342,44 @@ mod virtual_member_tests {
             vec![specs],
             "a folder inside a listed folder is covered"
         );
+    }
+
+    #[test]
+    fn a_workspace_is_built_from_its_manifest() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join("specs/api")).unwrap();
+        fs::write(root.join("plan.md"), "").unwrap();
+        fs::write(root.join("specs/api/auth.md"), "").unwrap();
+        let manifest = root.join("review.writerspace");
+        let source = crate::manifest::Manifest {
+            name: Some(" Review ".into()),
+            files: vec!["plan.md".into(), "specs/api/auth.md".into()],
+            folders: vec!["specs".into()],
+            globs: vec![],
+        };
+        let workspace = build_virtual_workspace("v".into(), manifest.clone(), false, source);
+        assert_eq!(workspace.name.as_deref(), Some("Review"));
+        assert_eq!(
+            workspace.files,
+            vec![root.join("plan.md")],
+            "auth.md is under specs"
+        );
+        assert_eq!(workspace.folders, vec![root.join("specs")]);
+        assert_eq!(workspace.manifest, manifest);
+    }
+
+    #[test]
+    fn recent_workspaces_include_workspace_files_and_title_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let manifest = root.join("x.writerspace");
+        fs::write(&manifest, r#"{"name":"Release review"}"#).unwrap();
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+        assert!(recent_workspace_exists(&s(&root)));
+        assert!(recent_workspace_exists(&s(&manifest)));
+        assert!(!recent_workspace_exists(&s(&root.join("gone.writerspace"))));
+        assert_eq!(workspace_title(&s(&manifest)), "Release review");
     }
 
     #[test]

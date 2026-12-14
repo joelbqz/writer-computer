@@ -6,6 +6,7 @@ export function useWorkspace() {
   const virtualFiles = useWorkspaceStore((s) => s.virtualFiles);
   const virtualName = useWorkspaceStore((s) => s.virtualName);
   const virtualFolders = useWorkspaceStore((s) => s.virtualFolders);
+  const virtualManifest = useWorkspaceStore((s) => s.virtualManifest);
   const isIndexing = useWorkspaceStore((s) => s.isIndexing);
   const openWorkspace = useWorkspaceStore((s) => s.openWorkspace);
   const recentWorkspaces = useWorkspaceStore((s) => s.recentWorkspaces);
@@ -15,6 +16,7 @@ export function useWorkspace() {
     virtualFiles,
     virtualName,
     virtualFolders,
+    virtualManifest,
     isIndexing,
     openWorkspace,
     recentWorkspaces,

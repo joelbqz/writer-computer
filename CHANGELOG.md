@@ -2,6 +2,10 @@
 
 ## 2026-12-13
 
+- Windows opened on notes are remembered. They show up in recent workspaces (the workspace menu at the bottom of the sidebar and the Dock menu, by name or by their first note), reopen with the tabs you had, and the most recent one comes back when Writer starts, like a folder does.
+- Workspace files: a `.writerspace` file lists notes, folders and patterns like `meetings/2026-*.md`, with an optional name. Open one with `writer review.writerspace` or from Finder and you get a window with exactly those notes. Editing the file updates the window, and notes you add or remove in the window are written back to it. Handy for AI agents that want to show you a set of notes; `writer --help` has the format.
+- Right-click a folder in a window opened on notes to create a **New Note** or **New Folder** inside it.
+
 - Writer reopens its window where you left it: same size, same place, and maximized if it was maximized when you quit (double-clicking the title bar). Before, every launch opened a 1200×800 window in the OS's default spot. If the screen it was on is no longer connected, the window opens on the main screen at its last size. Other windows, for another folder or for notes opened on their own, still open at a random spot, so you can see there is more than one. ([#150](https://github.com/joelbqz/writer-computer/issues/150), [#163](https://github.com/joelbqz/writer-computer/issues/163))
 - A window opened on notes can hold whole folders too. `writer plan.md specs/` opens the note and the `specs` folder together, `writer --add docs/` (or `--add --name "Review" docs/`) adds a folder to an open window, and a folder dropped on such a window joins it. The folder shows as an expandable tree in the sidebar, ⌘P and `[[` search every note inside it (skipping what its `.gitignore` hides), and notes created, renamed or deleted elsewhere show up on their own. `writer folder` on its own, or a folder opened from Finder, still opens a regular folder workspace.
 

@@ -38,6 +38,8 @@ pub struct PendingOpenPayload {
     pub folders: Vec<String>,
     /// Name for a virtual workspace started from `files` (`writer --name`).
     pub name: Option<String>,
+    /// A `.writerspace` manifest to open as a virtual workspace.
+    pub manifest: Option<String>,
 }
 
 impl PendingOpenPayload {
@@ -60,7 +62,7 @@ impl PendingOpenPayload {
 
     /// True when this payload opens or extends a virtual workspace.
     pub fn is_virtual(&self) -> bool {
-        !self.files.is_empty() || !self.folders.is_empty()
+        !self.files.is_empty() || !self.folders.is_empty() || self.manifest.is_some()
     }
 }
 
@@ -77,7 +79,11 @@ impl std::fmt::Display for OpenTargetError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NotFound(p) => write!(f, "path does not exist: {}", p.display()),
-            Self::Unsupported(p) => write!(f, "not a directory or markdown file: {}", p.display()),
+            Self::Unsupported(p) => write!(
+                f,
+                "not a directory, markdown file or .writerspace file: {}",
+                p.display()
+            ),
             Self::Io(err) => write!(f, "{err}"),
         }
     }
@@ -117,6 +123,14 @@ fn classify(path: &Path) -> Result<PendingOpenPayload, OpenTargetError> {
         let canonical_file = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         return Ok(PendingOpenPayload {
             file: Some(canonical_file.to_string_lossy().to_string()),
+            ..PendingOpenPayload::default()
+        });
+    }
+
+    if metadata.is_file() && crate::manifest::is_manifest_path(path) {
+        let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        return Ok(PendingOpenPayload {
+            manifest: Some(canonical.to_string_lossy().to_string()),
             ..PendingOpenPayload::default()
         });
     }
