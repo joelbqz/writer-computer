@@ -73,6 +73,20 @@ pub struct VirtualWorkspace {
     /// Given with `writer --name`; shown instead of "N notes".
     pub name: Option<String>,
     pub files: Vec<PathBuf>,
+    /// Folders listed in the workspace: everything under them belongs to it.
+    pub folders: Vec<PathBuf>,
+}
+
+impl VirtualWorkspace {
+    /// The listed folder holding `path`, if any.
+    pub fn folder_containing(&self, path: &Path) -> Option<&PathBuf> {
+        self.folders.iter().find(|folder| path.starts_with(folder))
+    }
+
+    /// True when `path` is a listed file or lies inside a listed folder.
+    pub fn contains(&self, path: &Path) -> bool {
+        self.files.iter().any(|file| file == path) || self.folder_containing(path).is_some()
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -169,57 +183,117 @@ impl WorkspaceState {
     }
 
     /// Switch this window to a virtual workspace: drop any folder runtime,
-    /// publish the file list and its prebuilt index, bump the epoch. Returns
-    /// the new epoch and the outgoing runtime to drop off-thread.
+    /// publish the member list and the index of its files, bump the epoch.
+    /// The folders' part of the index is built in the background and
+    /// published with [`Self::publish_virtual_folder_index`]. Returns the new
+    /// epoch, the folder indexer's cancel flag and the outgoing runtime to
+    /// drop off-thread.
     pub fn transition_to_virtual(
         &self,
         workspace: VirtualWorkspace,
         index: Vec<IndexedFile>,
-    ) -> (u64, WorkspaceRuntimeDrop) {
+    ) -> (u64, Arc<AtomicBool>, WorkspaceRuntimeDrop) {
         let mut root_guard = self.workspace_root.write();
         let old = self.reset_workspace_runtime();
         let epoch = self.workspace_epoch.fetch_add(1, Ordering::SeqCst) + 1;
         *root_guard = None;
-        *self.file_index.write() = index;
-        self.file_index_revision.fetch_add(1, Ordering::SeqCst);
-        self.index_ready.store(true, Ordering::SeqCst);
+        let cancel = Arc::new(AtomicBool::new(false));
+        *self.cancel_index.write() = Arc::clone(&cancel);
+        self.install_virtual_index(&workspace, index);
         *self.virtual_files.write() = Some(workspace);
-        (epoch, old)
+        (epoch, cancel, old)
     }
 
-    /// Replace the files of this window's virtual workspace (files added or
-    /// removed). Returns the new epoch and the outgoing watcher, or `None`
-    /// when the window holds no virtual workspace.
-    pub fn replace_virtual_files(
+    /// Replace the members of this window's virtual workspace (files or
+    /// folders added or removed). Returns the new epoch, a fresh cancel flag
+    /// for the folder indexer (the previous one is flipped) and the outgoing
+    /// watcher, or `None` when the window holds no virtual workspace.
+    pub fn replace_virtual_members(
         &self,
         files: Vec<PathBuf>,
+        folders: Vec<PathBuf>,
         index: Vec<IndexedFile>,
-    ) -> Option<(u64, Option<RecommendedWatcher>)> {
+    ) -> Option<(u64, Arc<AtomicBool>, Option<RecommendedWatcher>)> {
         let mut guard = self.virtual_files.write();
         let workspace = guard.as_mut()?;
         workspace.files = files;
+        workspace.folders = folders;
         let epoch = self.workspace_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        self.cancel_index.read().store(true, Ordering::SeqCst);
+        let cancel = Arc::new(AtomicBool::new(false));
+        *self.cancel_index.write() = Arc::clone(&cancel);
+        self.install_virtual_index(workspace, index);
+        Some((epoch, cancel, self.watcher_handle.write().take()))
+    }
+
+    /// Publish a virtual workspace's file index. With folders listed, the
+    /// index is not ready (and only the safety-net ignore rules apply) until
+    /// the folder indexer publishes the rest.
+    fn install_virtual_index(&self, workspace: &VirtualWorkspace, index: Vec<IndexedFile>) {
         *self.file_index.write() = index;
         self.file_index_revision.fetch_add(1, Ordering::SeqCst);
         self.invalidate_recent_files_cache();
-        Some((epoch, self.watcher_handle.write().take()))
+        self.dirs_with_markdown.write().clear();
+        let has_folders = !workspace.folders.is_empty();
+        self.index_ready.store(!has_folders, Ordering::SeqCst);
+        *self.workspace_ignore.write() =
+            has_folders.then(|| Arc::new(WorkspaceIgnore::bootstrap()));
     }
 
-    /// Files of the virtual workspace this window holds or is about to open
-    /// (a pending open carrying files). `None` when neither.
+    /// Add the folders' part of a virtual workspace's index once it's built,
+    /// with their ignore rules, unless the workspace changed since (`epoch`).
+    /// Returns whether it was published.
+    pub fn publish_virtual_folder_index(
+        &self,
+        epoch: u64,
+        files: Vec<IndexedFile>,
+        dirs: HashSet<PathBuf>,
+        ignore: WorkspaceIgnore,
+    ) -> bool {
+        let guard = self.virtual_files.read();
+        if guard.is_none() || self.workspace_epoch.load(Ordering::SeqCst) != epoch {
+            return false;
+        }
+        {
+            let mut index = self.file_index.write();
+            let listed: HashSet<PathBuf> = index.iter().map(|file| file.path.clone()).collect();
+            index.extend(
+                files
+                    .into_iter()
+                    .filter(|file| !listed.contains(&file.path)),
+            );
+        }
+        *self.dirs_with_markdown.write() = dirs;
+        *self.workspace_ignore.write() = Some(Arc::new(ignore));
+        self.file_index_revision.fetch_add(1, Ordering::SeqCst);
+        self.invalidate_recent_files_cache();
+        self.index_ready.store(true, Ordering::SeqCst);
+        true
+    }
+
+    /// Members (files and folders) of the virtual workspace this window holds
+    /// or is about to open (a pending open carrying some). `None` when
+    /// neither.
     pub fn virtual_file_set(&self) -> Option<Vec<PathBuf>> {
         if let Some(workspace) = self.virtual_files.read().as_ref() {
-            return Some(workspace.files.clone());
+            return Some(
+                workspace
+                    .files
+                    .iter()
+                    .chain(&workspace.folders)
+                    .cloned()
+                    .collect(),
+            );
         }
         let startup = self.startup_open.lock().clone();
         let pending: Vec<PendingOpenPayload> = self.pending_open.lock().iter().cloned().collect();
-        let files: Vec<PathBuf> = startup
+        let members: Vec<PathBuf> = startup
             .into_iter()
             .chain(pending)
-            .flat_map(|payload| payload.files)
+            .flat_map(|payload| payload.files.into_iter().chain(payload.folders))
             .map(PathBuf::from)
             .collect();
-        (!files.is_empty()).then_some(files)
+        (!members.is_empty()).then_some(members)
     }
 
     /// The name of the virtual workspace this window holds or is about to
@@ -233,7 +307,7 @@ impl WorkspaceState {
         startup
             .into_iter()
             .chain(pending)
-            .filter(|payload| !payload.files.is_empty())
+            .filter(PendingOpenPayload::is_virtual)
             .find_map(|payload| payload.name)
     }
 
@@ -537,6 +611,20 @@ impl AppState {
         })
     }
 
+    /// A window whose virtual workspace lists a folder holding `file`.
+    pub fn find_virtual_containing(&self, file: &Path) -> Option<String> {
+        let map = self.windows.read();
+        map.iter()
+            .find(|(_, state)| {
+                state
+                    .virtual_files
+                    .read()
+                    .as_ref()
+                    .is_some_and(|workspace| workspace.folder_containing(file).is_some())
+            })
+            .map(|(label, _)| label.clone())
+    }
+
     /// The window whose virtual workspace (held or pending) is named `name`.
     pub fn find_virtual_by_name(&self, name: &str) -> Option<String> {
         let map = self.windows.read();
@@ -663,10 +751,12 @@ mod tests {
             id: "v1".into(),
             name: Some("Review".into()),
             files: vec![PathBuf::from("/n/a.md"), PathBuf::from("/n/b.md")],
+            folders: vec![],
         });
         let pending = app_state.get_or_create("pending");
         pending.set_startup_open(PendingOpenPayload::virtual_files(
             vec!["/n/c.md".into()],
+            vec![],
             None,
         ));
 
@@ -699,10 +789,12 @@ mod tests {
             id: "v1".into(),
             name: Some("Review".into()),
             files: vec![PathBuf::from("/n/a.md")],
+            folders: vec![],
         });
         let pending = app_state.get_or_create("pending");
         pending.set_startup_open(PendingOpenPayload::virtual_files(
             vec!["/n/b.md".into()],
+            vec![],
             Some("Research".into()),
         ));
         assert_eq!(
@@ -740,6 +832,7 @@ mod tests {
         assert!(state.is_settled_empty());
         state.push_pending_open(PendingOpenPayload::virtual_files(
             vec!["/n/a.md".into()],
+            vec![],
             None,
         ));
         assert!(!state.is_settled_empty());

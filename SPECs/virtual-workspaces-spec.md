@@ -33,6 +33,20 @@ Files from one Finder open or one `writer` call stay together.
 
 A window opened on a virtual workspace of one file starts with its sidebar closed; one opened with several files starts with it open. Either way the global "sidebar visible" setting is untouched.
 
+## Folders
+
+A virtual workspace can also list folders. A folder shows as an expandable row in the same flat list (the folder tree a folder workspace shows under Everything, minus Pinned and Recents), and everything under it counts as part of the workspace: ⌘P and `[[` cover its markdown files, its `.gitignore` rules apply, and it is watched recursively, so notes created, renamed or deleted elsewhere show up. Creating, renaming, moving and deleting inside a listed folder work as in a folder workspace. A file inside a listed folder isn't listed on its own.
+
+A folder joins a virtual workspace when it is opened as part of a group:
+
+| How                                                                                                              | Result                                                                                           |
+| ---------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------ |
+| `writer folder` on its own, Finder, the Dock                                                                     | A folder workspace, as before.                                                                   |
+| `writer --name "Review" plan.md specs/`, `writer --add specs/`, or folders mixed with files in one `writer` call | The folders join the virtual workspace like the files.                                           |
+| Dropping a folder on a window that holds a virtual workspace                                                     | It joins that workspace. Dropped on any other window, it opens as a folder workspace, as before. |
+
+Remove from Workspace on a folder takes the whole folder out and closes the tabs of notes inside it.
+
 ## Inside a virtual workspace
 
 - Sidebar: one flat list of the files in the order they were added, with no section titles (titles or filenames per the sidebar label setting). When two notes share a name, each shows its folder, dimmed, after the name. Clicking opens a tab; right-click offers Remove from Workspace and Reveal in Finder. Pinned, Recents and Everything are folder features and are hidden. The bottom of the sidebar shows the workspace's name, or "N notes".
@@ -58,4 +72,4 @@ Frontend: `useWorkspaceStore.virtualFiles`; the sidebar's `VirtualFilesSection`;
 ## Later
 
 - Remember virtual workspaces: restore at launch, list them with recent workspaces and in the Dock menu.
-- A manifest file (files, globs, folders) an agent writes that opens as a virtual workspace and stays in sync with it.
+- A manifest file (files, globs and folders) an agent writes that opens as a virtual workspace and stays in sync with it.

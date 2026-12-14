@@ -21,6 +21,8 @@ Open a `.md`, `.markdown` or `.mdx` file with Writer, from Finder, by dragging i
 
 `writer a.md b.md c.md` opens the notes together in a new window, and `writer --add d.md` adds a note to the window you used last. Add `--name "Release review"` to name the window's set of notes; with `--add`, the name picks which window to add to (and starts one if there isn't one yet). This is handy for scripts and AI agents that want to show you a set of files.
 
+Folders can join too: `writer plan.md specs/` opens a note and the whole `specs` folder in one window, `writer --add docs/` adds a folder to the window you used last, and dragging a folder onto such a window adds it. A folder shows as an expandable tree in the sidebar, and search and `[[` links cover every note inside it. `writer specs/` on its own still opens the folder as a workspace of its own.
+
 To see the rest of the folder a note lives in, run **Open Note's Folder** from the command palette: its vault or git repository (or else its own folder) opens as a workspace.
 
 ## What Writer does with your files
@@ -43,6 +45,7 @@ writer ~/notes          # open a folder
 writer todo.md          # open one note
 writer a.md b.md        # open several notes in one window
 writer --add c.md       # add a note to the window you used last
+writer plan.md specs/   # a note and a whole folder in one window
 writer --name "Review" a.md b.md   # name the window's set of notes
 writer --add --name "Review" c.md  # add to the window named "Review"
 ```

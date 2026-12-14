@@ -161,22 +161,29 @@ export interface VirtualWorkspaceInfo {
   /** A name given with `writer --name`; `null` when none was. */
   name: string | null;
   files: string[];
+  /** Listed folders: everything under them is part of the workspace. */
+  folders: string[];
   epoch: number;
 }
 
-/** Turn this window into a virtual workspace holding `files`. */
+/** Turn this window into a virtual workspace holding `files` and `folders`. */
 export function openVirtualWorkspace(
   files: string[],
+  folders: string[] = [],
   name: string | null = null,
 ): Promise<VirtualWorkspaceInfo> {
-  return invoke("open_virtual_workspace", { files, name });
+  return invoke("open_virtual_workspace", { files, folders, name });
 }
 
-export function addVirtualFiles(files: string[]): Promise<VirtualWorkspaceInfo> {
-  return invoke("add_virtual_files", { files });
+export function addVirtualFiles(
+  files: string[],
+  folders: string[] = [],
+): Promise<VirtualWorkspaceInfo> {
+  return invoke("add_virtual_files", { files, folders });
 }
 
-/** Take a file out of this window's virtual workspace (the file stays). */
+/** Take a file or folder out of this window's virtual workspace (nothing on
+ *  disk changes). */
 export function removeVirtualFile(path: string): Promise<VirtualWorkspaceInfo> {
   return invoke("remove_virtual_file", { path });
 }
@@ -290,6 +297,8 @@ export interface PendingOpenPayload {
   workspace: string | null;
   file: string | null;
   files: string[];
+  /** Folders joining that virtual workspace. */
+  folders: string[];
   /** Name for a virtual workspace started from `files` (`writer --name`). */
   name: string | null;
 }
@@ -312,6 +321,7 @@ export interface StartupState {
   open_files: string[];
   /** Name for that virtual workspace (`writer --name`), if one was given. */
   open_files_name: string | null;
+  open_folders: string[];
 }
 
 export function getStartupState(): Promise<StartupState> {

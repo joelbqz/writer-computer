@@ -58,6 +58,18 @@ struct OpenRequest {
     /// `writer --name`: names a new virtual workspace, or with `--add`
     /// picks the one to add to.
     name: Option<String>,
+    /// Came from the `writer` command (a `writer://open` link, or argv with
+    /// `--new` / `--add`) rather than a file manager.
+    cli: bool,
+}
+
+impl OpenRequest {
+    /// Folders join a virtual workspace, instead of each opening as a folder
+    /// workspace, when the `writer` command groups them: with `--add`, with
+    /// `--name`, or mixed with files in one call.
+    fn groups_folders(&self, mode: OpenMode) -> bool {
+        self.cli && (mode == OpenMode::Add || self.name.is_some() || !self.files.is_empty())
+    }
 }
 
 fn classify_paths<P: AsRef<Path>>(paths: impl IntoIterator<Item = P>) -> OpenRequest {
@@ -67,7 +79,7 @@ fn classify_paths<P: AsRef<Path>>(paths: impl IntoIterator<Item = P>) -> OpenReq
             continue;
         };
         match (payload.workspace, payload.file) {
-            (Some(folder), _) => request.folders.push(folder),
+            (Some(folder), _) if !request.folders.contains(&folder) => request.folders.push(folder),
             (None, Some(file)) if !request.files.contains(&file) => request.files.push(file),
             _ => {}
         }
@@ -77,16 +89,17 @@ fn classify_paths<P: AsRef<Path>>(paths: impl IntoIterator<Item = P>) -> OpenReq
 
 /// Parse `writer` arguments as they reach the app: `--new` / `--add`, then
 /// paths. Without a flag (a file manager's Open With) files join the open
-/// virtual workspace.
+/// virtual workspace and folders open on their own.
 fn parse_open_args(args: &[String]) -> (OpenMode, OpenRequest) {
     let mut mode = OpenMode::Add;
+    let mut cli = false;
     let mut paths = Vec::new();
     let mut name = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            "--new" => mode = OpenMode::New,
-            "--add" => mode = OpenMode::Add,
+            "--new" => (mode, cli) = (OpenMode::New, true),
+            "--add" => (mode, cli) = (OpenMode::Add, true),
             "--name" => name = args.next().cloned(),
             _ if arg.starts_with("--name=") => name = Some(arg["--name=".len()..].to_string()),
             _ if arg.starts_with('-') => {}
@@ -95,6 +108,7 @@ fn parse_open_args(args: &[String]) -> (OpenMode, OpenRequest) {
     }
     let mut request = classify_paths(paths);
     request.name = clean_name(name);
+    request.cli = cli;
     (mode, request)
 }
 
@@ -126,6 +140,7 @@ fn parse_open_url(url: &tauri::Url) -> Option<(OpenMode, OpenRequest)> {
     }
     let mut request = classify_paths(paths);
     request.name = clean_name(name);
+    request.cli = true;
     Some((mode, request))
 }
 
@@ -177,33 +192,35 @@ fn pick_virtual_target(
     app_state.most_recent(|state| state.is_settled_empty())
 }
 
-/// Route markdown files opened together (see [`OpenMode`]). `origin` is the
-/// window they were dropped or opened in, if any. `name` (`writer --name`)
-/// names a new virtual workspace; with [`OpenMode::Add`] it picks the one
-/// to add to, starting it when no window has that name.
+/// Route markdown files and folders opened together as a virtual workspace
+/// (see [`OpenMode`]). `origin` is the window they were dropped or opened
+/// in, if any. `name` (`writer --name`) names a new virtual workspace; with
+/// [`OpenMode::Add`] it picks the one to add to, starting it when no window
+/// has that name.
 pub(crate) fn route_files(
     app: &tauri::AppHandle,
     files: Vec<String>,
+    folders: Vec<String>,
     mode: OpenMode,
     origin: Option<&str>,
     name: Option<String>,
 ) {
-    if files.is_empty() {
+    if files.is_empty() && folders.is_empty() {
         return;
     }
     let app_state = app.state::<AppState>();
 
-    // Adding by name: the named set gets every file, even ones inside an
+    // Adding by name: the named set gets everything, even files inside an
     // open folder, since the caller asked for that set explicitly.
     if let (OpenMode::Add, Some(name)) = (mode, &name) {
         match app_state.find_virtual_by_name(name) {
             Some(label) => deliver_open(
                 app,
                 &label,
-                PendingOpenPayload::virtual_files(files, Some(name.clone())),
+                PendingOpenPayload::virtual_files(files, folders, Some(name.clone())),
             ),
             None => {
-                if let Err(err) = open_virtual_window(app, files, Some(name.clone())) {
+                if let Err(err) = open_virtual_window(app, files, folders, Some(name.clone())) {
                     eprintln!("failed to open a virtual workspace window: {err:?}");
                 }
             }
@@ -214,7 +231,7 @@ pub(crate) fn route_files(
     let mut rest = Vec::new();
     match mode {
         OpenMode::New => {
-            let set: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
+            let set: Vec<PathBuf> = files.iter().chain(&folders).map(PathBuf::from).collect();
             if let Some(label) = app_state.find_virtual_with_files(&set, name.as_deref()) {
                 if let Some(window) = app.get_webview_window(&label) {
                     reveal_window(&window);
@@ -224,29 +241,43 @@ pub(crate) fn route_files(
             rest = files;
         }
         OpenMode::Add => {
-            // A file inside an open folder window becomes a tab there.
             for file in files {
-                let in_folder = app_state
-                    .find_containing_workspace(Path::new(&file))
-                    .and_then(|root| Some((app_state.find_by_workspace(&root)?, root)));
-                match in_folder {
-                    Some((label, root)) => deliver_open(
+                let path = Path::new(&file);
+                // A file inside an open folder window becomes a tab there; one
+                // inside a virtual workspace's listed folder opens in that
+                // window.
+                if let Some((label, root)) = app_state
+                    .find_containing_workspace(path)
+                    .and_then(|root| Some((app_state.find_by_workspace(&root)?, root)))
+                {
+                    deliver_open(
                         app,
                         &label,
                         PendingOpenPayload::folder(root.to_string_lossy().into_owned(), Some(file)),
-                    ),
-                    None => rest.push(file),
+                    );
+                } else if let Some(label) = app_state.find_virtual_containing(path) {
+                    deliver_open(
+                        app,
+                        &label,
+                        PendingOpenPayload::virtual_files(vec![file], Vec::new(), None),
+                    );
+                } else {
+                    rest.push(file);
                 }
             }
         }
     }
-    if rest.is_empty() {
+    if rest.is_empty() && folders.is_empty() {
         return;
     }
     match pick_virtual_target(app, mode, origin) {
-        Some(label) => deliver_open(app, &label, PendingOpenPayload::virtual_files(rest, name)),
+        Some(label) => deliver_open(
+            app,
+            &label,
+            PendingOpenPayload::virtual_files(rest, folders, name),
+        ),
         None => {
-            if let Err(err) = open_virtual_window(app, rest, name) {
+            if let Err(err) = open_virtual_window(app, rest, folders, name) {
                 eprintln!("failed to open a virtual workspace window: {err:?}");
             }
         }
@@ -285,10 +316,21 @@ fn route_folder(app: &tauri::AppHandle, workspace: String) {
 
 /// Open a request that came from outside any window.
 fn route_request(app: &tauri::AppHandle, mode: OpenMode, request: OpenRequest) {
+    if request.groups_folders(mode) {
+        route_files(
+            app,
+            request.files,
+            request.folders,
+            mode,
+            None,
+            request.name,
+        );
+        return;
+    }
     for folder in request.folders {
         route_folder(app, folder);
     }
-    route_files(app, request.files, mode, None, request.name);
+    route_files(app, request.files, Vec::new(), mode, None, request.name);
 }
 /// Push an open payload into the target window's pending-open queue and emit
 /// the notification so the frontend in that window drains it. Events are
@@ -329,13 +371,36 @@ fn attach_window_handlers(app: &tauri::AppHandle, window: &WebviewWindow) {
         }
         WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
             let request = classify_paths(paths);
+            let holds_virtual = handle
+                .state::<AppState>()
+                .get(&label)
+                .is_some_and(|state| state.virtual_files.read().is_some());
+            if holds_virtual {
+                // Everything dropped on a virtual workspace joins it.
+                route_files(
+                    &handle,
+                    request.files,
+                    request.folders,
+                    OpenMode::Add,
+                    Some(&label),
+                    None,
+                );
+                return;
+            }
             // A dropped folder goes to this window, which decides whether it
             // opens here or in a new window. Dropped files are routed like a
             // Finder open, starting with this window.
             if let Some(folder) = request.folders.into_iter().next() {
                 queue_open_event(&handle, &label, PendingOpenPayload::folder(folder, None));
             }
-            route_files(&handle, request.files, OpenMode::Add, Some(&label), None);
+            route_files(
+                &handle,
+                request.files,
+                Vec::new(),
+                OpenMode::Add,
+                Some(&label),
+                None,
+            );
         }
         WindowEvent::Focused(true) => {
             handle.state::<AppState>().note_focused(&label);
@@ -399,13 +464,14 @@ pub(crate) fn open_new_workspace_window(
 pub(crate) fn open_virtual_window(
     app: &tauri::AppHandle,
     files: Vec<String>,
+    folders: Vec<String>,
     name: Option<String>,
 ) -> Result<(), AppError> {
     let label = format!("w-{}", uuid::Uuid::new_v4().simple());
     let app_state = app.state::<AppState>();
     let state = app_state.get_or_create(&label);
     init_window_settings(app, &state)?;
-    state.set_startup_open(PendingOpenPayload::virtual_files(files, name));
+    state.set_startup_open(PendingOpenPayload::virtual_files(files, folders, name));
     // Count it as the most recent window now, so files opened before it
     // first gets focus (quick successive `writer --add`) join it.
     app_state.note_focused(&label);
@@ -708,12 +774,7 @@ fn run_cli_uninstall(app: tauri::AppHandle) {
 fn handle_single_instance(app: &tauri::AppHandle, argv: Vec<String>) {
     let (mode, request) = parse_open_args(argv.get(1..).unwrap_or_default());
     if !request.folders.is_empty() || !request.files.is_empty() {
-        for folder in request.folders {
-            if let Err(err) = open_new_workspace_window(app, folder, None) {
-                eprintln!("failed to open new window from single-instance argv: {err:?}");
-            }
-        }
-        route_files(app, request.files, mode, None, request.name);
+        route_request(app, mode, request);
         return;
     }
     // Re-launch with no path: bring an existing window forward.
@@ -958,6 +1019,27 @@ mod open_parsing_tests {
         assert_eq!(request.name, None);
     }
 
+    #[test]
+    fn folders_group_only_when_the_writer_command_groups_them() {
+        let (_dir, root, a, _b) = fixture();
+        // A file manager's Open With (no flags): folders open on their own.
+        let (mode, request) = parse_open_args(&[root.clone(), a.clone()]);
+        assert!(!request.groups_folders(mode));
+
+        // `writer folder` alone: a folder workspace.
+        let (mode, request) = parse_open_args(&["--new".into(), root.clone()]);
+        assert!(!request.groups_folders(mode));
+
+        // Mixed with files, with --add, or with --name: they join.
+        let (mode, request) = parse_open_args(&["--new".into(), root.clone(), a]);
+        assert!(request.groups_folders(mode));
+        let (mode, request) = parse_open_args(&["--add".into(), root.clone()]);
+        assert!(request.groups_folders(mode));
+        let (mode, request) =
+            parse_open_args(&["--new".into(), "--name".into(), "Specs".into(), root]);
+        assert!(request.groups_folders(mode));
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn open_links_carry_mode_and_paths() {
@@ -969,6 +1051,7 @@ mod open_parsing_tests {
             .append_pair("path", &b);
         let (mode, request) = parse_open_url(&url).unwrap();
         assert_eq!(mode, OpenMode::Add);
+        assert!(request.cli, "links come from the writer command");
         assert_eq!(request.files, vec![a.clone(), b]);
 
         let mut url = tauri::Url::parse("writer://open").unwrap();
