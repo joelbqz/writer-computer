@@ -450,12 +450,29 @@ pub async fn read_file_entries(
     app: tauri::AppHandle,
 ) -> Result<Vec<DirEntry>, AppError> {
     let state = app.state::<AppState>().get_or_create(webview.label());
-    let root = state
-        .workspace_root
+    let root = state.workspace_root.read().clone();
+    if let Some(root) = root {
+        return blocking(move || Ok(read_file_entries_impl(paths, &root))).await;
+    }
+    // A virtual workspace: only its own files can be read this way.
+    let files = state
+        .virtual_files
         .read()
-        .clone()
+        .as_ref()
+        .map(|workspace| workspace.files.clone())
         .ok_or(AppError::NoWorkspace)?;
-    blocking(move || Ok(read_file_entries_impl(paths, &root))).await
+    blocking(move || Ok(read_virtual_file_entries_impl(paths, &files))).await
+}
+
+/// Sidebar entries (with titles) for files of a virtual workspace; paths
+/// outside it are skipped.
+pub fn read_virtual_file_entries_impl(paths: Vec<String>, files: &[PathBuf]) -> Vec<DirEntry> {
+    paths
+        .into_iter()
+        .map(PathBuf::from)
+        .filter(|path| files.contains(path))
+        .filter_map(|path| markdown_file_entry(&path))
+        .collect()
 }
 
 /// Creates `path` holding `content` (an empty title, `# `, when `None`).
@@ -755,6 +772,24 @@ pub async fn reveal_in_file_manager(path: String) -> Result<(), AppError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn virtual_file_entries_read_titles_and_skip_files_outside_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let inside = dir.path().join("in.md");
+        let outside = dir.path().join("out.md");
+        std::fs::write(&inside, "# Inside title\n").unwrap();
+        std::fs::write(&outside, "# Outside\n").unwrap();
+        let entries = read_virtual_file_entries_impl(
+            vec![
+                inside.to_string_lossy().into_owned(),
+                outside.to_string_lossy().into_owned(),
+            ],
+            std::slice::from_ref(&inside),
+        );
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].title.as_deref(), Some("Inside title"));
+    }
     use tempfile::TempDir;
 
     fn setup_test_dir() -> TempDir {

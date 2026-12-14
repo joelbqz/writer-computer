@@ -13,9 +13,8 @@ export const MENU_EVENT_HANDLERS: Record<string, () => void> = {
   "menu:open-preferences": openPreferences,
 };
 
-// Every window takes Preferences: a workspace window shows it as a tab, the
-// welcome screen gives way to it (`resolveAppView`), and a compact window
-// shows it in place of the note until Cmd+W or Back closes it.
+// Every window takes Preferences as a tab; with no folder open it also
+// takes the place of the welcome screen (`resolveAppView`).
 function openPreferences() {
   useEditorStore
     .getState()

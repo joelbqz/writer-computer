@@ -38,6 +38,258 @@ struct CliMenuItem(MenuItem<tauri::Wry>);
 
 pub(crate) const MAIN_WINDOW_LABEL: &str = "main";
 
+/// How a set of markdown files was opened (`SPECs/virtual-workspaces-spec.md`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenMode {
+    /// Finder, the Dock, a drop, an in-app open, `writer --add`: files join
+    /// the virtual workspace that's open.
+    Add,
+    /// `writer a.md b.md` (people and agents): a new virtual workspace with
+    /// exactly these files.
+    New,
+}
+
+/// Paths opened together, split into folders and markdown files. Anything
+/// else is skipped.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct OpenRequest {
+    folders: Vec<String>,
+    files: Vec<String>,
+    /// `writer --name`: names a new virtual workspace, or with `--add`
+    /// picks the one to add to.
+    name: Option<String>,
+}
+
+fn classify_paths<P: AsRef<Path>>(paths: impl IntoIterator<Item = P>) -> OpenRequest {
+    let mut request = OpenRequest::default();
+    for path in paths {
+        let Some(payload) = resolve_path(path.as_ref()) else {
+            continue;
+        };
+        match (payload.workspace, payload.file) {
+            (Some(folder), _) => request.folders.push(folder),
+            (None, Some(file)) if !request.files.contains(&file) => request.files.push(file),
+            _ => {}
+        }
+    }
+    request
+}
+
+/// Parse `writer` arguments as they reach the app: `--new` / `--add`, then
+/// paths. Without a flag (a file manager's Open With) files join the open
+/// virtual workspace.
+fn parse_open_args(args: &[String]) -> (OpenMode, OpenRequest) {
+    let mut mode = OpenMode::Add;
+    let mut paths = Vec::new();
+    let mut name = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--new" => mode = OpenMode::New,
+            "--add" => mode = OpenMode::Add,
+            "--name" => name = args.next().cloned(),
+            _ if arg.starts_with("--name=") => name = Some(arg["--name=".len()..].to_string()),
+            _ if arg.starts_with('-') => {}
+            _ => paths.push(PathBuf::from(arg)),
+        }
+    }
+    let mut request = classify_paths(paths);
+    request.name = clean_name(name);
+    (mode, request)
+}
+
+/// A workspace name, trimmed; `None` when empty.
+fn clean_name(name: Option<String>) -> Option<String> {
+    name.map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+}
+
+/// Parse a `writer://open?mode=new&path=…&path=…` link, which macOS
+/// `writer` uses because `open -a Writer <file>` can't be told apart from a
+/// Finder open.
+#[cfg(target_os = "macos")]
+fn parse_open_url(url: &tauri::Url) -> Option<(OpenMode, OpenRequest)> {
+    if url.scheme() != "writer" || url.host_str() != Some("open") {
+        return None;
+    }
+    let mut mode = OpenMode::New;
+    let mut paths = Vec::new();
+    let mut name = None;
+    for (key, value) in url.query_pairs() {
+        match (key.as_ref(), value.as_ref()) {
+            ("mode", "add") => mode = OpenMode::Add,
+            ("mode", _) => mode = OpenMode::New,
+            ("path", path) => paths.push(PathBuf::from(path)),
+            ("name", value) => name = Some(value.to_string()),
+            _ => {}
+        }
+    }
+    let mut request = classify_paths(paths);
+    request.name = clean_name(name);
+    Some((mode, request))
+}
+
+/// Hand an open to a window: through its startup slot if it hasn't read it
+/// yet (it is still starting and will show itself), else through its
+/// pending queue, bringing it forward.
+fn deliver_open(app: &tauri::AppHandle, label: &str, payload: PendingOpenPayload) {
+    let state = app.state::<AppState>().get_or_create(label);
+    if let Err(payload) = state.try_set_startup_open(payload) {
+        queue_open_event(app, label, payload);
+        if let Some(window) = app.get_webview_window(label) {
+            reveal_window(&window);
+        }
+    }
+}
+
+/// The window that should take files opened as a virtual workspace, if an
+/// existing one should: the window they were dropped or opened in when it
+/// holds a virtual workspace (Add) or nothing; else the most recently
+/// focused virtual workspace window (Add); else the main window while it is
+/// still starting (a cold launch by opening files); else an empty window.
+fn pick_virtual_target(
+    app: &tauri::AppHandle,
+    mode: OpenMode,
+    origin: Option<&str>,
+) -> Option<String> {
+    let app_state = app.state::<AppState>();
+    let joins = |state: &state::WorkspaceState| {
+        (mode == OpenMode::Add && state.virtual_file_set().is_some()) || state.is_settled_empty()
+    };
+    if let Some(label) = origin {
+        if app_state.get(label).is_some_and(|state| joins(&state)) {
+            return Some(label.to_string());
+        }
+    }
+    if mode == OpenMode::Add {
+        if let Some(label) = app_state.most_recent(|state| state.virtual_file_set().is_some()) {
+            return Some(label);
+        }
+    }
+    let main = app_state.get_or_create(MAIN_WINDOW_LABEL);
+    if !main
+        .startup_open_taken
+        .load(std::sync::atomic::Ordering::Acquire)
+        && main.startup_open.lock().is_none()
+    {
+        return Some(MAIN_WINDOW_LABEL.to_string());
+    }
+    app_state.most_recent(|state| state.is_settled_empty())
+}
+
+/// Route markdown files opened together (see [`OpenMode`]). `origin` is the
+/// window they were dropped or opened in, if any. `name` (`writer --name`)
+/// names a new virtual workspace; with [`OpenMode::Add`] it picks the one
+/// to add to, starting it when no window has that name.
+pub(crate) fn route_files(
+    app: &tauri::AppHandle,
+    files: Vec<String>,
+    mode: OpenMode,
+    origin: Option<&str>,
+    name: Option<String>,
+) {
+    if files.is_empty() {
+        return;
+    }
+    let app_state = app.state::<AppState>();
+
+    // Adding by name: the named set gets every file, even ones inside an
+    // open folder, since the caller asked for that set explicitly.
+    if let (OpenMode::Add, Some(name)) = (mode, &name) {
+        match app_state.find_virtual_by_name(name) {
+            Some(label) => deliver_open(
+                app,
+                &label,
+                PendingOpenPayload::virtual_files(files, Some(name.clone())),
+            ),
+            None => {
+                if let Err(err) = open_virtual_window(app, files, Some(name.clone())) {
+                    eprintln!("failed to open a virtual workspace window: {err:?}");
+                }
+            }
+        }
+        return;
+    }
+
+    let mut rest = Vec::new();
+    match mode {
+        OpenMode::New => {
+            let set: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
+            if let Some(label) = app_state.find_virtual_with_files(&set, name.as_deref()) {
+                if let Some(window) = app.get_webview_window(&label) {
+                    reveal_window(&window);
+                }
+                return;
+            }
+            rest = files;
+        }
+        OpenMode::Add => {
+            // A file inside an open folder window becomes a tab there.
+            for file in files {
+                let in_folder = app_state
+                    .find_containing_workspace(Path::new(&file))
+                    .and_then(|root| Some((app_state.find_by_workspace(&root)?, root)));
+                match in_folder {
+                    Some((label, root)) => deliver_open(
+                        app,
+                        &label,
+                        PendingOpenPayload::folder(root.to_string_lossy().into_owned(), Some(file)),
+                    ),
+                    None => rest.push(file),
+                }
+            }
+        }
+    }
+    if rest.is_empty() {
+        return;
+    }
+    match pick_virtual_target(app, mode, origin) {
+        Some(label) => deliver_open(app, &label, PendingOpenPayload::virtual_files(rest, name)),
+        None => {
+            if let Err(err) = open_virtual_window(app, rest, name) {
+                eprintln!("failed to open a virtual workspace window: {err:?}");
+            }
+        }
+    }
+}
+
+/// Route a folder opened from outside the app (Finder, the Dock, a
+/// `writer` link): the window that has it, else the main window while it
+/// starts or sits hidden, else a new window.
+fn route_folder(app: &tauri::AppHandle, workspace: String) {
+    let app_state = app.state::<AppState>();
+    if let Some(label) = app_state.find_by_workspace(Path::new(&workspace)) {
+        deliver_open(app, &label, PendingOpenPayload::folder(workspace, None));
+        return;
+    }
+    let main_state = app_state.get_or_create(MAIN_WINDOW_LABEL);
+    if let Err(payload) =
+        main_state.try_set_startup_open(PendingOpenPayload::folder(workspace.clone(), None))
+    {
+        let main_visible = app
+            .get_webview_window(MAIN_WINDOW_LABEL)
+            .is_some_and(|window| window.is_visible().unwrap_or(false));
+        if main_visible {
+            // Keep what the visible main window shows; the folder gets its
+            // own window.
+            if let Err(err) = open_new_workspace_window(app, workspace, None) {
+                eprintln!("failed to open a workspace window: {err:?}");
+            }
+        } else {
+            // Startup state was read but the hidden main window is still
+            // hydrating: let its startup drainer take the open.
+            queue_open_event(app, MAIN_WINDOW_LABEL, payload);
+        }
+    }
+}
+
+/// Open a request that came from outside any window.
+fn route_request(app: &tauri::AppHandle, mode: OpenMode, request: OpenRequest) {
+    for folder in request.folders {
+        route_folder(app, folder);
+    }
+    route_files(app, request.files, mode, None, request.name);
+}
 /// Push an open payload into the target window's pending-open queue and emit
 /// the notification so the frontend in that window drains it. Events are
 /// routed via `emit_to` so a drop onto window A never triggers window B.
@@ -76,12 +328,17 @@ fn attach_window_handlers(app: &tauri::AppHandle, window: &WebviewWindow) {
             let _ = this_window.hide();
         }
         WindowEvent::DragDrop(DragDropEvent::Drop { paths, .. }) => {
-            for path in paths {
-                if let Some(payload) = resolve_path(path) {
-                    queue_open_event(&handle, &label, payload);
-                    break;
-                }
+            let request = classify_paths(paths);
+            // A dropped folder goes to this window, which decides whether it
+            // opens here or in a new window. Dropped files are routed like a
+            // Finder open, starting with this window.
+            if let Some(folder) = request.folders.into_iter().next() {
+                queue_open_event(&handle, &label, PendingOpenPayload::folder(folder, None));
             }
+            route_files(&handle, request.files, OpenMode::Add, Some(&label), None);
+        }
+        WindowEvent::Focused(true) => {
+            handle.state::<AppState>().note_focused(&label);
         }
         WindowEvent::Destroyed => {
             // Remove the state; the `WorkspaceState`'s `RecommendedWatcher`
@@ -124,10 +381,7 @@ pub(crate) fn open_new_workspace_window(
             queue_open_event(
                 app,
                 &existing_label,
-                PendingOpenPayload {
-                    workspace: Some(workspace_str),
-                    file,
-                },
+                PendingOpenPayload::folder(workspace_str, file),
             );
             return Ok(());
         }
@@ -136,53 +390,31 @@ pub(crate) fn open_new_workspace_window(
     let label = format!("w-{}", uuid::Uuid::new_v4().simple());
     let state = app.state::<AppState>().get_or_create(&label);
     init_window_settings(app, &state)?;
-    state.set_startup_open(PendingOpenPayload {
-        workspace: Some(workspace_str),
-        file,
-    });
+    state.set_startup_open(PendingOpenPayload::folder(workspace_str, file));
 
     build_secondary_window(app, label)
 }
 
-/// Open a new standalone compact window for a single markdown file — no
-/// workspace, no indexing. If a standalone window already hosts this file,
-/// focus it instead of duplicating.
-pub(crate) fn open_standalone_file_window(
+/// Open a new window holding a virtual workspace of `files`, optionally named.
+pub(crate) fn open_virtual_window(
     app: &tauri::AppHandle,
-    file_path: String,
+    files: Vec<String>,
+    name: Option<String>,
 ) -> Result<(), AppError> {
-    let raw = PathBuf::from(&file_path);
-    if !raw.is_file() {
-        return Err(AppError::NotFound(file_path));
-    }
-
-    // Canonicalize so lookup, pending-open dedupe, and the watcher's path
-    // equality all agree (`/var` vs. `/private/var` aliasing).
-    let file = raw
-        .canonicalize()
-        .map_err(|e| AppError::Io(e.to_string()))?;
-
-    if let Some(existing_label) = app.state::<AppState>().find_by_standalone_file(&file) {
-        if let Some(window) = app.get_webview_window(&existing_label) {
-            reveal_window(&window);
-            return Ok(());
-        }
-    }
-
     let label = format!("w-{}", uuid::Uuid::new_v4().simple());
-    let state = app.state::<AppState>().get_or_create(&label);
+    let app_state = app.state::<AppState>();
+    let state = app_state.get_or_create(&label);
     init_window_settings(app, &state)?;
-    state.set_startup_open(PendingOpenPayload {
-        workspace: None,
-        file: Some(file.to_string_lossy().to_string()),
-    });
-
+    state.set_startup_open(PendingOpenPayload::virtual_files(files, name));
+    // Count it as the most recent window now, so files opened before it
+    // first gets focus (quick successive `writer --add`) join it.
+    app_state.note_focused(&label);
     build_secondary_window(app, label)
 }
 
 /// Build a secondary `WebviewWindow` whose `WorkspaceState` has already been
-/// seeded with a startup-open payload. Shared by workspace and standalone
-/// window creation.
+/// seeded with a startup-open payload. Shared by folder and virtual
+/// workspace window creation.
 fn build_secondary_window(app: &tauri::AppHandle, label: String) -> Result<(), AppError> {
     // Clone the main window's config (titlebar overlay, traffic-light
     // position, transparency, hudWindow vibrancy, `visible: false`) so
@@ -474,32 +706,25 @@ fn run_cli_uninstall(app: tauri::AppHandle) {
 /// new window for the argv path or surfacing the existing windows if the
 /// user just re-launched the app without an argument.
 fn handle_single_instance(app: &tauri::AppHandle, argv: Vec<String>) {
-    let path_arg = argv.into_iter().nth(1);
-    match path_arg.and_then(|arg| resolve_path(&PathBuf::from(arg))) {
-        Some(payload) => {
-            let result = match (&payload.workspace, &payload.file) {
-                (Some(workspace), file) => {
-                    open_new_workspace_window(app, workspace.clone(), file.clone())
-                }
-                (None, Some(file)) => open_standalone_file_window(app, file.clone()),
-                (None, None) => Ok(()),
-            };
-            if let Err(err) = result {
+    let (mode, request) = parse_open_args(argv.get(1..).unwrap_or_default());
+    if !request.folders.is_empty() || !request.files.is_empty() {
+        for folder in request.folders {
+            if let Err(err) = open_new_workspace_window(app, folder, None) {
                 eprintln!("failed to open new window from single-instance argv: {err:?}");
             }
         }
-        None => {
-            // Re-launch with no path: bring an existing window forward.
-            if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-                reveal_window(&window);
-                return;
-            }
-            // Fallback: focus any known window.
-            if let Some(label) = app.state::<AppState>().labels().first() {
-                if let Some(window) = app.get_webview_window(label) {
-                    reveal_window(&window);
-                }
-            }
+        route_files(app, request.files, mode, None, request.name);
+        return;
+    }
+    // Re-launch with no path: bring an existing window forward.
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        reveal_window(&window);
+        return;
+    }
+    // Fallback: focus any known window.
+    if let Some(label) = app.state::<AppState>().labels().first() {
+        if let Some(window) = app.get_webview_window(label) {
+            reveal_window(&window);
         }
     }
 }
@@ -544,18 +769,15 @@ pub fn run() {
                 telemetry::report_app_opened();
             }
 
-            // On macOS, `open -a Writer /path` delivers the path via
-            // RunEvent::Opened, not argv. On Linux/Windows the path
-            // arrives through argv (or the single-instance plugin).
+            // On macOS, opens arrive through RunEvent::Opened (Finder file
+            // URLs, or the `writer://open` links the CLI sends), not argv. On
+            // Linux/Windows they arrive through argv (or the single-instance
+            // plugin).
             #[cfg(not(target_os = "macos"))]
             {
-                let args: Vec<String> = std::env::args().collect();
-                if args.len() > 1 {
-                    let path = PathBuf::from(&args[1]);
-                    if let Some(payload) = resolve_path(&path) {
-                        main_state.set_startup_open(payload);
-                    }
-                }
+                let args: Vec<String> = std::env::args().skip(1).collect();
+                let (mode, request) = parse_open_args(&args);
+                route_request(app.handle(), mode, request);
             }
 
             #[cfg(desktop)]
@@ -611,8 +833,11 @@ pub fn run() {
             commands::workspace::take_pending_open,
             commands::workspace::save_session,
             commands::workspace::load_session,
-            commands::workspace::open_file_in_standalone_window,
-            commands::workspace::watch_standalone_file,
+            commands::workspace::open_files,
+            commands::workspace::open_note_folder,
+            commands::workspace::open_virtual_workspace,
+            commands::workspace::add_virtual_files,
+            commands::workspace::remove_virtual_file,
             commands::fonts::list_system_fonts,
             commands::recents::record_recent_file,
             commands::recents::remove_recent_file,
@@ -653,84 +878,108 @@ pub fn run() {
                 }
             }
 
-            // On macOS, dragging a folder/file to the dock icon sends file:// URLs
-            // via the RunEvent::Opened event. The variant only exists in the
-            // macOS build of Tauri, so the handler must be gated behind a cfg.
+            // On macOS, Finder opens, Dock drops and `writer://` links arrive
+            // as RunEvent::Opened. The variant only exists in the macOS build
+            // of Tauri, so the handler must be gated behind a cfg.
             #[cfg(target_os = "macos")]
             if let RunEvent::Opened { urls } = &_event {
+                // Finder and Dock opens are file URLs; the `writer` CLI
+                // sends `writer://open` links carrying its mode.
+                let mut finder_paths = Vec::new();
                 for url in urls {
-                    if let Ok(path) = url.to_file_path() {
-                        if let Some(payload) = resolve_path(&path) {
-                            let app_state = _app.state::<AppState>();
-                            let existing = match (&payload.workspace, &payload.file) {
-                                (Some(workspace), _) => {
-                                    app_state.find_by_workspace(Path::new(workspace))
-                                }
-                                (None, Some(file)) => {
-                                    app_state.find_by_standalone_file(Path::new(file))
-                                }
-                                (None, None) => None,
-                            };
-                            match existing {
-                                Some(label) => {
-                                    if payload.workspace.is_some() {
-                                        queue_open_event(_app, &label, payload);
-                                    } else if let Some(window) = _app.get_webview_window(&label) {
-                                        // Standalone window already hosts this
-                                        // exact file — just bring it forward.
-                                        reveal_window(&window);
-                                    }
-                                }
-                                None => {
-                                    let main_state = app_state.get_or_create(MAIN_WINDOW_LABEL);
-                                    match main_state.try_set_startup_open(payload) {
-                                        Ok(()) => {}
-                                        Err(payload) => {
-                                            let main_visible = _app
-                                                .get_webview_window(MAIN_WINDOW_LABEL)
-                                                .is_some_and(|window| {
-                                                    window.is_visible().unwrap_or(false)
-                                                });
-
-                                            if main_visible {
-                                                // Warm start: the app is already
-                                                // running with its main window
-                                                // visible. Open in a new window so
-                                                // the user's current editor state
-                                                // is preserved.
-                                                let _ = match (&payload.workspace, &payload.file) {
-                                                    (Some(workspace), file) => {
-                                                        open_new_workspace_window(
-                                                            _app,
-                                                            workspace.clone(),
-                                                            file.clone(),
-                                                        )
-                                                    }
-                                                    (None, Some(file)) => {
-                                                        open_standalone_file_window(
-                                                            _app,
-                                                            file.clone(),
-                                                        )
-                                                    }
-                                                    (None, None) => Ok(()),
-                                                };
-                                            } else {
-                                                // Startup state has already been
-                                                // read, but the hidden main window
-                                                // is still hydrating. Queue the
-                                                // open for the startup drainer
-                                                // instead of spawning a duplicate
-                                                // empty main-adjacent window.
-                                                queue_open_event(_app, MAIN_WINDOW_LABEL, payload);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            break;
-                        }
+                    if let Some((mode, request)) = parse_open_url(url) {
+                        route_request(_app, mode, request);
+                    } else if let Ok(path) = url.to_file_path() {
+                        finder_paths.push(path);
                     }
+                }
+                if !finder_paths.is_empty() {
+                    route_request(_app, OpenMode::Add, classify_paths(finder_paths));
                 }
             }
         });
+}
+
+#[cfg(test)]
+mod open_parsing_tests {
+    use super::*;
+    use std::fs;
+    use tempfile::tempdir;
+
+    fn fixture() -> (tempfile::TempDir, String, String, String) {
+        let dir = tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let a = root.join("a.md");
+        let b = root.join("b.md");
+        fs::write(&a, "").unwrap();
+        fs::write(&b, "").unwrap();
+        fs::write(root.join("image.png"), "").unwrap();
+        let s = |p: &Path| p.to_string_lossy().into_owned();
+        (dir, s(&root), s(&a), s(&b))
+    }
+
+    #[test]
+    fn classify_paths_splits_folders_and_markdown_files_and_skips_the_rest() {
+        let (_dir, root, a, b) = fixture();
+        let png = format!("{root}/image.png");
+        let request = classify_paths([&root, &a, &png, &b, &a]);
+        assert_eq!(request.folders, vec![root]);
+        assert_eq!(request.files, vec![a, b], "in order, without duplicates");
+    }
+
+    #[test]
+    fn open_args_default_to_add_and_take_the_last_mode_flag() {
+        let (_dir, _root, a, b) = fixture();
+        let (mode, request) = parse_open_args(&[a.clone()]);
+        assert_eq!(mode, OpenMode::Add);
+        assert_eq!(request.files, vec![a.clone()]);
+
+        let (mode, request) = parse_open_args(&["--new".into(), a.clone(), b.clone()]);
+        assert_eq!(mode, OpenMode::New);
+        assert_eq!(request.files, vec![a.clone(), b.clone()]);
+        assert_eq!(request.name, None);
+    }
+
+    #[test]
+    fn open_args_take_a_name_in_either_form_and_ignore_a_blank_one() {
+        let (_dir, _root, a, _b) = fixture();
+        let (_, request) = parse_open_args(&["--name".into(), "Review".into(), a.clone()]);
+        assert_eq!(request.name.as_deref(), Some("Review"));
+        assert_eq!(
+            request.files,
+            vec![a.clone()],
+            "the name is not taken as a path"
+        );
+
+        let (_, request) = parse_open_args(&["--name= Plan ".into(), a.clone()]);
+        assert_eq!(request.name.as_deref(), Some("Plan"));
+
+        let (_, request) = parse_open_args(&["--name=".into(), a]);
+        assert_eq!(request.name, None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn open_links_carry_mode_and_paths() {
+        let (_dir, _root, a, b) = fixture();
+        let mut url = tauri::Url::parse("writer://open").unwrap();
+        url.query_pairs_mut()
+            .append_pair("mode", "add")
+            .append_pair("path", &a)
+            .append_pair("path", &b);
+        let (mode, request) = parse_open_url(&url).unwrap();
+        assert_eq!(mode, OpenMode::Add);
+        assert_eq!(request.files, vec![a.clone(), b]);
+
+        let mut url = tauri::Url::parse("writer://open").unwrap();
+        url.query_pairs_mut()
+            .append_pair("path", &a)
+            .append_pair("name", "Release review");
+        let (mode, request) = parse_open_url(&url).unwrap();
+        assert_eq!(mode, OpenMode::New);
+        assert_eq!(request.name.as_deref(), Some("Release review"));
+
+        let file_url = tauri::Url::from_file_path(&a).unwrap();
+        assert!(parse_open_url(&file_url).is_none());
+    }
 }

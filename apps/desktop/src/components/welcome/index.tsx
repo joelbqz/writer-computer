@@ -1,6 +1,5 @@
 import { useWorkspace } from "@/hooks/use-workspace";
 import * as tauri from "@/lib/tauri";
-import { getParentDir } from "@/lib/paths";
 
 export function WelcomeScreen() {
   const { openWorkspace } = useWorkspace();
@@ -15,9 +14,8 @@ export function WelcomeScreen() {
   async function handleOpenFile() {
     const picked = await tauri.pickFile();
     if (!picked) return;
-    const dir = getParentDir(picked);
-    await openWorkspace(dir);
-    await import("@/stores/editor-store").then((m) => m.useEditorStore.getState().openFile(picked));
+    // Same rule as a Finder open: here, as a virtual workspace.
+    await tauri.openFiles([picked]);
   }
 
   return (

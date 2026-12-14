@@ -769,57 +769,223 @@ pub fn open_workspace_in_new_window(
     crate::open_new_workspace_window(&app, path, file)
 }
 
-/// Open a single markdown file in a standalone compact window (no
-/// workspace). Focuses the existing window when one already hosts the file.
+/// Open files picked inside the app (the welcome screen's Open File, a
+/// recent note in the palette) with the same rules as a Finder open: a file
+/// inside an open folder window becomes a tab there, the rest join this
+/// window's virtual workspace (or the most recent one). Folders are ignored
+/// here; the frontend opens them itself.
 #[tauri::command]
-pub fn open_file_in_standalone_window(path: String, app: tauri::AppHandle) -> Result<(), AppError> {
-    crate::open_standalone_file_window(&app, path)
+pub fn open_files(paths: Vec<String>, webview: tauri::Webview, app: tauri::AppHandle) {
+    let files: Vec<String> = paths
+        .iter()
+        .filter_map(|path| crate::open_target::resolve_path(Path::new(path)))
+        .filter_map(|payload| payload.file)
+        .collect();
+    crate::route_files(
+        &app,
+        files,
+        crate::OpenMode::Add,
+        Some(webview.label()),
+        None,
+    );
 }
 
-/// Point this window's watcher at a single standalone file. Bumps the
-/// workspace epoch so any previous watcher (workspace or file) goes stale,
-/// drops it off-thread, and installs the lightweight parent-dir watcher.
-/// Shared by the standalone startup path and the compact picker's file
-/// switches.
-pub(crate) fn watch_standalone_file_impl(
+/// Open the active note's folder as a folder workspace in its own window,
+/// with the note as its tab: the nearest vault or repo root, else the note's
+/// own folder.
+#[tauri::command]
+pub fn open_note_folder(path: String, app: tauri::AppHandle) -> Result<(), AppError> {
+    let file = PathBuf::from(&path)
+        .canonicalize()
+        .map_err(|_| AppError::NotFound(path.clone()))?;
+    let home = app
+        .path()
+        .home_dir()
+        .ok()
+        .and_then(|h| h.canonicalize().ok());
+    let root = crate::open_target::notes_root_for(&file, home.as_deref())
+        .or_else(|| file.parent().map(Path::to_path_buf))
+        .ok_or_else(|| AppError::InvalidPath(path.clone()))?;
+    crate::open_new_workspace_window(
+        &app,
+        root.to_string_lossy().into_owned(),
+        Some(file.to_string_lossy().into_owned()),
+    )
+}
+
+/// What the frontend learns about this window's virtual workspace.
+#[derive(Debug, Serialize)]
+pub struct VirtualWorkspaceInfo {
+    pub id: String,
+    pub name: Option<String>,
+    pub files: Vec<String>,
+    pub epoch: u64,
+}
+
+/// Canonical paths of the existing markdown files among `files`, in order,
+/// without duplicates.
+pub(crate) fn canonical_markdown_files(files: &[String]) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for file in files {
+        let Some(payload) = crate::open_target::resolve_path(Path::new(file)) else {
+            continue;
+        };
+        let Some(path) = payload.file.map(PathBuf::from) else {
+            continue;
+        };
+        if !out.contains(&path) {
+            out.push(path);
+        }
+    }
+    out
+}
+
+/// The search index of a virtual workspace: its files, shown in ⌘P as
+/// `folder/name.md` so notes with the same name stay apart.
+pub(crate) fn virtual_index(files: &[PathBuf]) -> Vec<crate::state::IndexedFile> {
+    files
+        .iter()
+        .map(|path| {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let folder = path
+                .parent()
+                .and_then(Path::file_name)
+                .map(|n| n.to_string_lossy().into_owned());
+            crate::state::IndexedFile {
+                path: path.clone(),
+                relative_path: match folder {
+                    Some(folder) => format!("{folder}/{name}"),
+                    None => name.clone(),
+                },
+                name,
+                modified_at: crate::commands::fs::modified_time(path),
+            }
+        })
+        .collect()
+}
+
+fn start_virtual_watcher(
     app: &tauri::AppHandle,
     label: &str,
-    path: &str,
-) -> Result<(), AppError> {
-    let raw = PathBuf::from(path);
-    if !raw.is_file() {
-        return Err(AppError::NotFound(path.to_string()));
+    state: &WorkspaceState,
+    files: &[PathBuf],
+    epoch: u64,
+) {
+    match crate::watcher::start_files_watcher(app.clone(), label.to_string(), files, epoch) {
+        Ok(watcher) => {
+            let mut guard = state.watcher_handle.write();
+            if epoch_is_current(state, epoch) {
+                *guard = Some(watcher);
+            } else {
+                drop_watcher_off_thread(Some(watcher));
+            }
+        }
+        // Editing still works without a watcher; outside changes just won't
+        // reload on their own.
+        Err(err) => eprintln!("failed to watch virtual workspace files: {err:?}"),
     }
-    let file = raw
-        .canonicalize()
-        .map_err(|e| AppError::Io(e.to_string()))?;
-
-    let state = app.state::<AppState>().get_or_create(label);
-    let epoch = state.workspace_epoch.fetch_add(1, Ordering::SeqCst) + 1;
-    *state.standalone_file.write() = Some(file.clone());
-
-    let old_watcher = state.watcher_handle.write().take();
-    drop_watcher_off_thread(old_watcher);
-
-    let watcher = crate::watcher::start_file_watcher(app.clone(), label.to_string(), &file, epoch)
-        .map_err(|e| AppError::Io(e.to_string()))?;
-
-    let mut guard = state.watcher_handle.write();
-    if epoch_is_current(&state, epoch) {
-        *guard = Some(watcher);
-    }
-    Ok(())
 }
 
+fn virtual_info(
+    id: String,
+    name: Option<String>,
+    files: &[PathBuf],
+    epoch: u64,
+) -> VirtualWorkspaceInfo {
+    VirtualWorkspaceInfo {
+        id,
+        name,
+        files: files
+            .iter()
+            .map(|f| f.to_string_lossy().into_owned())
+            .collect(),
+        epoch,
+    }
+}
+
+/// Turn this window into a virtual workspace holding `files`, optionally
+/// named (`writer --name`).
 #[tauri::command]
-pub fn watch_standalone_file(
+pub fn open_virtual_workspace(
+    files: Vec<String>,
+    name: Option<String>,
+    webview: tauri::Webview,
+    app: tauri::AppHandle,
+) -> Result<VirtualWorkspaceInfo, AppError> {
+    let files = canonical_markdown_files(&files);
+    if files.is_empty() {
+        return Err(AppError::NotFound("no markdown files to open".into()));
+    }
+    let label = webview.label();
+    let state = app.state::<AppState>().get_or_create(label);
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let name = name.filter(|name| !name.trim().is_empty());
+    let workspace = crate::state::VirtualWorkspace {
+        id: id.clone(),
+        name: name.clone(),
+        files: files.clone(),
+    };
+    let (epoch, old_runtime) = state.transition_to_virtual(workspace, virtual_index(&files));
+    drop_workspace_runtime_off_thread(old_runtime);
+    start_virtual_watcher(&app, label, &state, &files, epoch);
+    Ok(virtual_info(id, name, &files, epoch))
+}
+
+fn update_virtual_files(
+    app: &tauri::AppHandle,
+    label: &str,
+    change: impl FnOnce(&mut Vec<PathBuf>),
+) -> Result<VirtualWorkspaceInfo, AppError> {
+    let state = app.state::<AppState>().get_or_create(label);
+    let current = state
+        .virtual_files
+        .read()
+        .clone()
+        .ok_or(AppError::NoWorkspace)?;
+    let mut files = current.files;
+    change(&mut files);
+    let (epoch, old_watcher) = state
+        .replace_virtual_files(files.clone(), virtual_index(&files))
+        .ok_or(AppError::NoWorkspace)?;
+    drop_watcher_off_thread(old_watcher);
+    start_virtual_watcher(app, label, &state, &files, epoch);
+    Ok(virtual_info(current.id, current.name, &files, epoch))
+}
+
+/// Add files to this window's virtual workspace (files already in it are
+/// left where they are).
+#[tauri::command]
+pub fn add_virtual_files(
+    files: Vec<String>,
+    webview: tauri::Webview,
+    app: tauri::AppHandle,
+) -> Result<VirtualWorkspaceInfo, AppError> {
+    let added = canonical_markdown_files(&files);
+    update_virtual_files(&app, webview.label(), |files| {
+        for file in added {
+            if !files.contains(&file) {
+                files.push(file);
+            }
+        }
+    })
+}
+
+/// Take a file out of this window's virtual workspace. The file itself is
+/// not touched.
+#[tauri::command]
+pub fn remove_virtual_file(
     path: String,
     webview: tauri::Webview,
     app: tauri::AppHandle,
-) -> Result<(), AppError> {
-    watch_standalone_file_impl(&app, webview.label(), &path)
+) -> Result<VirtualWorkspaceInfo, AppError> {
+    let target = PathBuf::from(&path);
+    update_virtual_files(&app, webview.label(), |files| {
+        files.retain(|file| *file != target)
+    })
 }
-
 // --- Session persistence (stored in app data dir) ---
 
 /// Session-persisted location. The `kind` tag plus a free-form payload lets

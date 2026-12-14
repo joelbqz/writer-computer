@@ -60,11 +60,19 @@ pub struct WorkspaceState {
     /// slot has been read. Drained by the frontend once startup hydration
     /// completes. Never read by `get_startup_state`.
     pub pending_open: Mutex<VecDeque<PendingOpenPayload>>,
-    /// The single file hosted by this window when it runs in standalone
-    /// compact mode (no workspace root). Used to dedupe repeat opens of the
-    /// same file onto the existing window and as the target of the
-    /// single-file watcher.
-    pub standalone_file: RwLock<Option<PathBuf>>,
+    /// The virtual workspace this window holds instead of a folder: a list
+    /// of files (`SPECs/virtual-workspaces-spec.md`). `None` for folder
+    /// workspaces and empty windows.
+    pub virtual_files: RwLock<Option<VirtualWorkspace>>,
+}
+
+/// A workspace made of a list of files rather than a folder.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct VirtualWorkspace {
+    pub id: String,
+    /// Given with `writer --name`; shown instead of "N notes".
+    pub name: Option<String>,
+    pub files: Vec<PathBuf>,
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -102,7 +110,7 @@ impl Default for WorkspaceState {
             startup_open: Mutex::new(None),
             startup_open_taken: AtomicBool::new(false),
             pending_open: Mutex::new(VecDeque::new()),
-            standalone_file: RwLock::new(None),
+            virtual_files: RwLock::new(None),
         }
     }
 }
@@ -110,7 +118,7 @@ impl Default for WorkspaceState {
 impl WorkspaceState {
     fn reset_workspace_runtime(&self) -> WorkspaceRuntimeDrop {
         self.cancel_index.read().store(true, Ordering::SeqCst);
-        *self.standalone_file.write() = None;
+        *self.virtual_files.write() = None;
         let file_index = std::mem::take(&mut *self.file_index.write());
         self.file_index_revision.fetch_add(1, Ordering::SeqCst);
         let recent_cache = self.recent_files_cache.write().take();
@@ -158,6 +166,85 @@ impl WorkspaceState {
         }
 
         (epoch, cancel, old_watcher)
+    }
+
+    /// Switch this window to a virtual workspace: drop any folder runtime,
+    /// publish the file list and its prebuilt index, bump the epoch. Returns
+    /// the new epoch and the outgoing runtime to drop off-thread.
+    pub fn transition_to_virtual(
+        &self,
+        workspace: VirtualWorkspace,
+        index: Vec<IndexedFile>,
+    ) -> (u64, WorkspaceRuntimeDrop) {
+        let mut root_guard = self.workspace_root.write();
+        let old = self.reset_workspace_runtime();
+        let epoch = self.workspace_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        *root_guard = None;
+        *self.file_index.write() = index;
+        self.file_index_revision.fetch_add(1, Ordering::SeqCst);
+        self.index_ready.store(true, Ordering::SeqCst);
+        *self.virtual_files.write() = Some(workspace);
+        (epoch, old)
+    }
+
+    /// Replace the files of this window's virtual workspace (files added or
+    /// removed). Returns the new epoch and the outgoing watcher, or `None`
+    /// when the window holds no virtual workspace.
+    pub fn replace_virtual_files(
+        &self,
+        files: Vec<PathBuf>,
+        index: Vec<IndexedFile>,
+    ) -> Option<(u64, Option<RecommendedWatcher>)> {
+        let mut guard = self.virtual_files.write();
+        let workspace = guard.as_mut()?;
+        workspace.files = files;
+        let epoch = self.workspace_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        *self.file_index.write() = index;
+        self.file_index_revision.fetch_add(1, Ordering::SeqCst);
+        self.invalidate_recent_files_cache();
+        Some((epoch, self.watcher_handle.write().take()))
+    }
+
+    /// Files of the virtual workspace this window holds or is about to open
+    /// (a pending open carrying files). `None` when neither.
+    pub fn virtual_file_set(&self) -> Option<Vec<PathBuf>> {
+        if let Some(workspace) = self.virtual_files.read().as_ref() {
+            return Some(workspace.files.clone());
+        }
+        let startup = self.startup_open.lock().clone();
+        let pending: Vec<PendingOpenPayload> = self.pending_open.lock().iter().cloned().collect();
+        let files: Vec<PathBuf> = startup
+            .into_iter()
+            .chain(pending)
+            .flat_map(|payload| payload.files)
+            .map(PathBuf::from)
+            .collect();
+        (!files.is_empty()).then_some(files)
+    }
+
+    /// The name of the virtual workspace this window holds or is about to
+    /// open, if it has one.
+    pub fn virtual_name(&self) -> Option<String> {
+        if let Some(workspace) = self.virtual_files.read().as_ref() {
+            return workspace.name.clone();
+        }
+        let startup = self.startup_open.lock().clone();
+        let pending: Vec<PendingOpenPayload> = self.pending_open.lock().iter().cloned().collect();
+        startup
+            .into_iter()
+            .chain(pending)
+            .filter(|payload| !payload.files.is_empty())
+            .find_map(|payload| payload.name)
+    }
+
+    /// A window showing the welcome screen with nothing on the way: it has
+    /// read its startup slot, holds no workspace and has no queued opens.
+    pub fn is_settled_empty(&self) -> bool {
+        self.startup_open_taken.load(Ordering::Acquire)
+            && self.workspace_root.read().is_none()
+            && self.virtual_files.read().is_none()
+            && self.startup_open.lock().is_none()
+            && self.pending_open.lock().is_empty()
     }
 
     /// Atomically publish a workspace root together with its new epoch.
@@ -304,18 +391,24 @@ impl WorkspaceState {
         self.pending_open.lock().iter().any(matches)
     }
 
-    pub fn has_pending_file(&self, path: &Path) -> bool {
-        let matches = |payload: &PendingOpenPayload| {
-            payload.workspace.is_none()
-                && payload
-                    .file
-                    .as_deref()
-                    .is_some_and(|file| Path::new(file) == path)
-        };
-        if self.startup_open.lock().as_ref().is_some_and(matches) {
-            return true;
-        }
-        self.pending_open.lock().iter().any(matches)
+    /// Workspaces this window is about to open (startup or queued opens).
+    fn pending_workspaces(&self) -> Vec<PathBuf> {
+        let startup = self
+            .startup_open
+            .lock()
+            .as_ref()
+            .and_then(|p| p.workspace.clone());
+        let queued: Vec<String> = self
+            .pending_open
+            .lock()
+            .iter()
+            .filter_map(|p| p.workspace.clone())
+            .collect();
+        startup
+            .into_iter()
+            .chain(queued)
+            .map(PathBuf::from)
+            .collect()
     }
 }
 
@@ -337,6 +430,9 @@ pub struct AppState {
     /// so concurrent recents updates from multiple windows don't drop each
     /// other's entries. Held only for the load→save span.
     pub recent_files_lock: Mutex<()>,
+    /// Window labels, least recently focused first. Decides which virtual
+    /// workspace a file opened from Finder joins.
+    focus_order: Mutex<Vec<String>>,
 }
 
 impl AppState {
@@ -346,6 +442,7 @@ impl AppState {
             global_settings_file_lock: Mutex::new(()),
             sessions_file_lock: Mutex::new(()),
             recent_files_lock: Mutex::new(()),
+            focus_order: Mutex::new(Vec::new()),
         }
     }
 
@@ -373,6 +470,7 @@ impl AppState {
     /// event handler so the watcher's `Drop` runs (stopping FSEvents /
     /// inotify subscriptions) and the index memory is reclaimed.
     pub fn remove(&self, label: &str) -> Option<Arc<WorkspaceState>> {
+        self.focus_order.lock().retain(|l| l != label);
         self.windows.write().remove(label)
     }
 
@@ -399,23 +497,71 @@ impl AppState {
         None
     }
 
-    /// Find an existing standalone window already hosting (or about to
-    /// host) `path`. Mirrors `find_by_workspace` so repeat opens of the
-    /// same file focus the existing compact window instead of duplicating.
-    pub fn find_by_standalone_file(&self, path: &Path) -> Option<String> {
+    /// The workspace root of an open (or opening) window that contains
+    /// `file`, the deepest one when several do. A file opened on its own goes
+    /// to that window as a tab instead of opening its folder again.
+    pub fn find_containing_workspace(&self, file: &Path) -> Option<PathBuf> {
         let map = self.windows.read();
-        for (label, state) in map.iter() {
-            let guard = state.standalone_file.read();
-            if guard.as_deref() == Some(path) {
-                return Some(label.clone());
+        let mut best: Option<PathBuf> = None;
+        let mut consider = |root: &Path| {
+            if file.starts_with(root)
+                && best
+                    .as_deref()
+                    .is_none_or(|b| root.components().count() > b.components().count())
+            {
+                best = Some(root.to_path_buf());
             }
-            drop(guard);
-
-            if state.has_pending_file(path) {
-                return Some(label.clone());
+        };
+        for state in map.values() {
+            if let Some(root) = state.workspace_root.read().as_deref() {
+                consider(root);
+            }
+            for workspace in state.pending_workspaces() {
+                consider(&workspace);
             }
         }
-        None
+        best
+    }
+
+    /// A window whose virtual workspace (held or pending) is exactly
+    /// `files`, in any order, and has the name `name` when one is given.
+    /// Repeating the same `writer a.md b.md` brings that window forward
+    /// instead of opening another.
+    pub fn find_virtual_with_files(&self, files: &[PathBuf], name: Option<&str>) -> Option<String> {
+        let wanted: HashSet<&PathBuf> = files.iter().collect();
+        let map = self.windows.read();
+        map.iter().find_map(|(label, state)| {
+            let set = state.virtual_file_set()?;
+            let same_name = name.is_none_or(|name| state.virtual_name().as_deref() == Some(name));
+            (same_name && set.iter().collect::<HashSet<_>>() == wanted).then(|| label.clone())
+        })
+    }
+
+    /// The window whose virtual workspace (held or pending) is named `name`.
+    pub fn find_virtual_by_name(&self, name: &str) -> Option<String> {
+        let map = self.windows.read();
+        map.iter()
+            .find(|(_, state)| state.virtual_name().as_deref() == Some(name))
+            .map(|(label, _)| label.clone())
+    }
+
+    /// Record that `label` was focused (or just created), for
+    /// [`Self::most_recent`].
+    pub fn note_focused(&self, label: &str) {
+        let mut order = self.focus_order.lock();
+        order.retain(|l| l != label);
+        order.push(label.to_string());
+    }
+
+    /// The most recently focused window matching `pred`.
+    pub fn most_recent(&self, pred: impl Fn(&WorkspaceState) -> bool) -> Option<String> {
+        let order = self.focus_order.lock().clone();
+        let map = self.windows.read();
+        order
+            .iter()
+            .rev()
+            .find(|label| map.get(*label).is_some_and(|state| pred(state)))
+            .cloned()
     }
 
     /// Snapshot of all known window labels. Used by startup code to emit
@@ -460,12 +606,31 @@ mod tests {
     use super::*;
 
     #[test]
+    fn find_containing_workspace_picks_the_deepest_open_or_pending_root() {
+        let app_state = AppState::new();
+        let outer = app_state.get_or_create("outer");
+        *outer.workspace_root.write() = Some(PathBuf::from("/notes"));
+        let inner = app_state.get_or_create("inner");
+        inner.set_startup_open(PendingOpenPayload {
+            workspace: Some("/notes/work".into()),
+            file: None,
+            ..Default::default()
+        });
+
+        let find = |p: &str| app_state.find_containing_workspace(Path::new(p));
+        assert_eq!(find("/notes/work/a.md"), Some(PathBuf::from("/notes/work")));
+        assert_eq!(find("/notes/b.md"), Some(PathBuf::from("/notes")));
+        assert_eq!(find("/notes-other/c.md"), None);
+    }
+
+    #[test]
     fn find_by_workspace_matches_startup_open() {
         let app_state = AppState::new();
         let window_state = app_state.get_or_create("startup-window");
         window_state.set_startup_open(PendingOpenPayload {
             workspace: Some("/tmp/workspace".to_string()),
             file: None,
+            ..Default::default()
         });
 
         assert_eq!(
@@ -481,6 +646,7 @@ mod tests {
         window_state.push_pending_open(PendingOpenPayload {
             workspace: Some("/tmp/workspace".to_string()),
             file: None,
+            ..Default::default()
         });
 
         assert_eq!(
@@ -490,46 +656,93 @@ mod tests {
     }
 
     #[test]
-    fn find_by_standalone_file_matches_hosted_and_pending_files() {
+    fn find_virtual_with_files_matches_hosted_and_pending_sets_in_any_order() {
         let app_state = AppState::new();
-        let hosting = app_state.get_or_create("hosting-window");
-        *hosting.standalone_file.write() = Some(PathBuf::from("/tmp/hosted.md"));
-
-        let pending = app_state.get_or_create("pending-window");
-        pending.set_startup_open(PendingOpenPayload {
-            workspace: None,
-            file: Some("/tmp/pending.md".to_string()),
+        let hosting = app_state.get_or_create("hosting");
+        *hosting.virtual_files.write() = Some(VirtualWorkspace {
+            id: "v1".into(),
+            name: Some("Review".into()),
+            files: vec![PathBuf::from("/n/a.md"), PathBuf::from("/n/b.md")],
         });
+        let pending = app_state.get_or_create("pending");
+        pending.set_startup_open(PendingOpenPayload::virtual_files(
+            vec!["/n/c.md".into()],
+            None,
+        ));
 
+        let find = |files: &[&str]| {
+            let files: Vec<PathBuf> = files.iter().map(PathBuf::from).collect();
+            app_state.find_virtual_with_files(&files, None)
+        };
+        assert_eq!(find(&["/n/b.md", "/n/a.md"]).as_deref(), Some("hosting"));
+        assert_eq!(find(&["/n/c.md"]).as_deref(), Some("pending"));
+        assert_eq!(find(&["/n/a.md"]), None);
+
+        let files = [PathBuf::from("/n/a.md"), PathBuf::from("/n/b.md")];
         assert_eq!(
-            app_state.find_by_standalone_file(Path::new("/tmp/hosted.md")),
-            Some("hosting-window".to_string())
+            app_state
+                .find_virtual_with_files(&files, Some("Review"))
+                .as_deref(),
+            Some("hosting")
         );
         assert_eq!(
-            app_state.find_by_standalone_file(Path::new("/tmp/pending.md")),
-            Some("pending-window".to_string())
-        );
-        assert_eq!(
-            app_state.find_by_standalone_file(Path::new("/tmp/other.md")),
+            app_state.find_virtual_with_files(&files, Some("Other")),
             None
         );
     }
 
     #[test]
-    fn workspace_plus_file_payload_does_not_match_standalone_lookup() {
-        // A file opened *into a workspace window* must not be claimed by the
-        // standalone dedupe — only file-only payloads host standalone files.
+    fn find_virtual_by_name_matches_held_and_pending_names() {
         let app_state = AppState::new();
-        let state = app_state.get_or_create("workspace-window");
-        state.push_pending_open(PendingOpenPayload {
-            workspace: Some("/tmp/workspace".to_string()),
-            file: Some("/tmp/workspace/a.md".to_string()),
+        let held = app_state.get_or_create("held");
+        *held.virtual_files.write() = Some(VirtualWorkspace {
+            id: "v1".into(),
+            name: Some("Review".into()),
+            files: vec![PathBuf::from("/n/a.md")],
         });
-
+        let pending = app_state.get_or_create("pending");
+        pending.set_startup_open(PendingOpenPayload::virtual_files(
+            vec!["/n/b.md".into()],
+            Some("Research".into()),
+        ));
         assert_eq!(
-            app_state.find_by_standalone_file(Path::new("/tmp/workspace/a.md")),
-            None
+            app_state.find_virtual_by_name("Review").as_deref(),
+            Some("held")
         );
+        assert_eq!(
+            app_state.find_virtual_by_name("Research").as_deref(),
+            Some("pending")
+        );
+        assert_eq!(app_state.find_virtual_by_name("Nope"), None);
+    }
+
+    #[test]
+    fn most_recent_follows_focus_order_and_forgets_closed_windows() {
+        let app_state = AppState::new();
+        for label in ["a", "b", "c"] {
+            app_state.get_or_create(label);
+            app_state.note_focused(label);
+        }
+        app_state.note_focused("a");
+        assert_eq!(app_state.most_recent(|_| true).as_deref(), Some("a"));
+        app_state.remove("a");
+        assert_eq!(app_state.most_recent(|_| true).as_deref(), Some("c"));
+    }
+
+    #[test]
+    fn settled_empty_window_is_one_with_nothing_held_or_queued() {
+        let state = WorkspaceState::default();
+        assert!(
+            !state.is_settled_empty(),
+            "not settled before startup is read"
+        );
+        state.take_startup_open();
+        assert!(state.is_settled_empty());
+        state.push_pending_open(PendingOpenPayload::virtual_files(
+            vec!["/n/a.md".into()],
+            None,
+        ));
+        assert!(!state.is_settled_empty());
     }
 
     #[test]
@@ -538,10 +751,12 @@ mod tests {
         let first = PendingOpenPayload {
             workspace: Some("/tmp/workspace-a".to_string()),
             file: Some("/tmp/workspace-a/a.md".to_string()),
+            ..Default::default()
         };
         let second = PendingOpenPayload {
             workspace: Some("/tmp/workspace-b".to_string()),
             file: Some("/tmp/workspace-b/b.md".to_string()),
+            ..Default::default()
         };
 
         window_state.push_pending_open(first.clone());
@@ -558,6 +773,7 @@ mod tests {
         let payload = PendingOpenPayload {
             workspace: Some("/tmp/workspace".to_string()),
             file: Some("/tmp/workspace/a.md".to_string()),
+            ..Default::default()
         };
 
         window_state.push_pending_open(payload.clone());
@@ -575,6 +791,7 @@ mod tests {
         let payload = PendingOpenPayload {
             workspace: Some("/tmp/workspace".to_string()),
             file: None,
+            ..Default::default()
         };
 
         assert_eq!(
@@ -589,10 +806,12 @@ mod tests {
         let first = PendingOpenPayload {
             workspace: Some("/tmp/workspace-a".to_string()),
             file: None,
+            ..Default::default()
         };
         let second = PendingOpenPayload {
             workspace: Some("/tmp/workspace-b".to_string()),
             file: None,
+            ..Default::default()
         };
 
         window_state.set_startup_open(first.clone());

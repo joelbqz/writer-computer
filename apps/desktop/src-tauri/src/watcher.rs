@@ -685,24 +685,26 @@ pub fn start_watcher(
     Ok(watcher)
 }
 
-/// Start a lightweight watcher for a single standalone file (compact mode,
-/// no workspace). Watches the file's *parent directory* non-recursively:
-/// watching the file inode directly would break on atomic temp+rename saves
-/// — Writer's own `write_file_impl` and most editors replace the inode, and
-/// the watch would die with the old one. Only events whose path matches the
-/// watched file are forwarded; there is no index maintenance, no ignore
-/// matching, and no directory-change fan-out.
-pub fn start_file_watcher(
+/// Start a lightweight watcher for the files of a virtual workspace. Watches
+/// each file's *parent directory* non-recursively: watching the file inode
+/// directly would break on atomic temp+rename saves — Writer's own
+/// `write_file_impl` and most editors replace the inode, and the watch would
+/// die with the old one. Only events whose path is one of the files are
+/// forwarded; there is no index maintenance, no ignore matching, and no
+/// directory-change fan-out.
+pub fn start_files_watcher(
     app_handle: AppHandle,
     window_label: String,
-    file: &Path,
+    files: &[std::path::PathBuf],
     epoch: u64,
 ) -> Result<RecommendedWatcher, notify::Error> {
-    let file_path = file.to_path_buf();
-    let parent = file_path
-        .parent()
-        .map(Path::to_path_buf)
-        .ok_or_else(|| notify::Error::generic("standalone file has no parent directory"))?;
+    let watched: std::collections::HashSet<std::path::PathBuf> = files.iter().cloned().collect();
+    let mut parents: Vec<std::path::PathBuf> = files
+        .iter()
+        .filter_map(|file| file.parent().map(Path::to_path_buf))
+        .collect();
+    parents.sort();
+    parents.dedup();
     let (tx, rx) = std::sync::mpsc::channel::<notify::Result<Event>>();
 
     let mut watcher = RecommendedWatcher::new(
@@ -712,11 +714,13 @@ pub fn start_file_watcher(
         notify::Config::default().with_poll_interval(Duration::from_millis(DEBOUNCE_MS)),
     )?;
 
-    watcher.watch(&parent, RecursiveMode::NonRecursive)?;
+    for parent in &parents {
+        watcher.watch(parent, RecursiveMode::NonRecursive)?;
+    }
     wlog!(
-        "file watcher started for {} (watching {})",
-        file_path.display(),
-        parent.display()
+        "files watcher started for {} files in {} folders",
+        watched.len(),
+        parents.len()
     );
 
     let handle = app_handle;
@@ -744,8 +748,8 @@ pub fn start_file_watcher(
                 break;
             };
 
-            // Drop the batch if the window has moved on to another file or
-            // a workspace (epoch bump on every watch target switch).
+            // Drop the batch if the window's files changed or it moved on to
+            // a folder (epoch bump on every watch target switch).
             if state.workspace_epoch.load(Ordering::SeqCst) != epoch {
                 pending.clear();
                 last_emit = Instant::now();
@@ -757,14 +761,14 @@ pub fn start_file_watcher(
                     continue;
                 };
                 for path in &event.paths {
-                    if *path != file_path {
+                    if !watched.contains(path) {
                         continue;
                     }
                     if is_self_write(&state, path) {
                         continue;
                     }
                     wlog!(
-                        "emit fs:file-changed (standalone) kind={kind_str} {}",
+                        "emit fs:file-changed (virtual) kind={kind_str} {}",
                         path.display()
                     );
                     let _ = handle.emit_to(

@@ -514,7 +514,7 @@ pub fn settings_snapshot(settings: &crate::config::Settings) -> (bool, Option<St
     (enabled, email)
 }
 
-/// Only the main window prompts. Compact/standalone windows and secondary
+/// Only the main window prompts. Virtual workspace windows and secondary
 /// workspace windows share the same process and the same one-shot `prompted`
 /// flag, so without this a second window could race the main one to the dialog.
 #[tauri::command]

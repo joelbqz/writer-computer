@@ -1,8 +1,6 @@
-use crate::commands::fs::{read_file_impl, FileContent};
 use crate::commands::settings::config_value_to_json;
 use crate::commands::workspace::{
-    build_restore_bundle, load_recent_workspaces, watch_standalone_file_impl,
-    RestoreWorkspaceResponse,
+    build_restore_bundle, load_recent_workspaces, RestoreWorkspaceResponse,
 };
 use crate::error::AppError;
 use crate::state::AppState;
@@ -18,13 +16,15 @@ pub struct StartupState {
     pub settings: Value,
     pub recent_workspaces: Vec<String>,
     /// Workspace restore payload. Populated for folder opens and session
-    /// restores; `None` for standalone file opens and the welcome screen.
+    /// restores; `None` for virtual workspaces and the welcome screen.
     pub restore_bundle: Option<RestoreWorkspaceResponse>,
-    /// Standalone compact-mode open (CLI arg / drag-drop of a markdown
-    /// file). Mutually exclusive with `restore_bundle`: no workspace is
-    /// prepared, no indexing runs — only the prefetched file content and a
-    /// single-file watcher started before this returns.
-    pub standalone_file: Option<FileContent>,
+    /// Files this window opens as a virtual workspace (opened from Finder or
+    /// `writer`; see `SPECs/virtual-workspaces-spec.md`). Mutually exclusive
+    /// with `restore_bundle`. The frontend opens the virtual workspace itself
+    /// (`open_virtual_workspace`).
+    pub open_files: Vec<String>,
+    /// Name for that virtual workspace (`writer --name`), if one was given.
+    pub open_files_name: Option<String>,
 }
 
 #[tauri::command]
@@ -57,34 +57,16 @@ pub async fn get_startup_state(
     let recent_workspaces = load_recent_workspaces(&app).unwrap_or_default();
     let startup_open = state.take_startup_open();
 
-    // Standalone file open (CLI arg / drag-drop of a markdown file): no
-    // workspace is prepared at all — no watcher tree, no gitignore load, no
-    // index walk. Prefetch the file content so the compact editor mounts
-    // loaded, and start the lightweight single-file watcher.
+    // Files opened on their own: a virtual workspace, no folder restore.
     if let Some(payload) = &startup_open {
-        if payload.workspace.is_none() {
-            if let Some(file) = &payload.file {
-                let standalone_file = match read_file_impl(file) {
-                    Ok(content) => Some(content),
-                    Err(err) => {
-                        // File vanished between the open event and startup —
-                        // fall through to the welcome screen.
-                        eprintln!("failed to read standalone startup file {file}: {err:?}");
-                        None
-                    }
-                };
-                if standalone_file.is_some() {
-                    if let Err(err) = watch_standalone_file_impl(&app, &label, file) {
-                        eprintln!("failed to start standalone file watcher: {err:?}");
-                    }
-                }
-                return Ok(StartupState {
-                    settings,
-                    recent_workspaces,
-                    restore_bundle: None,
-                    standalone_file,
-                });
-            }
+        if !payload.files.is_empty() {
+            return Ok(StartupState {
+                settings,
+                recent_workspaces,
+                restore_bundle: None,
+                open_files: payload.files.clone(),
+                open_files_name: payload.name.clone(),
+            });
         }
     }
 
@@ -118,9 +100,9 @@ pub async fn get_startup_state(
         None
     };
 
-    // A workspace+file payload (open_workspace_in_new_window with a file)
-    // opens that file as a normal tab instead of restoring the previous
-    // session — the user asked for a specific file, not their old tabs.
+    // A workspace+file payload (Open Note's Folder, a file opened in a
+    // folder window) opens that file as a tab instead of restoring the
+    // previous session: the user asked for a specific file.
     if let Some(pending) = startup_open {
         if pending.workspace.is_some() {
             if let Some(ref mut bundle) = restore_bundle {
@@ -135,6 +117,7 @@ pub async fn get_startup_state(
         settings,
         recent_workspaces,
         restore_bundle,
-        standalone_file: None,
+        open_files: Vec::new(),
+        open_files_name: None,
     })
 }

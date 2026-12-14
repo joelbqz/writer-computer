@@ -1,5 +1,7 @@
 # Settings and Actions Outside a Workspace
 
+> The compact-window parts below were superseded by [virtual-workspaces-spec.md](virtual-workspaces-spec.md), which removed that window. The welcome-screen and hidden-window fixes still apply.
+
 Issue: [#154](https://github.com/joelbqz/writer-computer/issues/154), "cannot open settings when not on the vault", and its comment.
 
 ## Problem

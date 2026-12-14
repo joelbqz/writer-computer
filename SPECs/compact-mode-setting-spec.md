@@ -1,5 +1,7 @@
 # Compact Mode Setting
 
+> Superseded by [virtual-workspaces-spec.md](virtual-workspaces-spec.md): the compact window was removed.
+
 ## Goal
 
 Make compact mode a normal user setting, similar to theme mode, so it can be toggled from the command palette and persisted across launches.

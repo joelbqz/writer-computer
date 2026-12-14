@@ -26,6 +26,9 @@ interface FileTreeNodeProps {
    *  shows the file stem; anything else (incl. `undefined` pre-hydration)
    *  shows the document title, falling back to the stem. */
   fileLabelMode?: string;
+  /** Dimmed text after the label, e.g. the folder that tells two notes
+   *  with the same name apart. */
+  detail?: string;
 }
 
 export const FileTreeNode = memo(function FileTreeNode({
@@ -43,6 +46,7 @@ export const FileTreeNode = memo(function FileTreeNode({
   onRenameSubmit,
   onRenameCancel,
   fileLabelMode,
+  detail,
 }: FileTreeNodeProps) {
   const isActive = useIsActive(entry.path);
   const displayName = useFileTreeLabel(entry, fileLabelMode);
@@ -168,6 +172,11 @@ export const FileTreeNode = memo(function FileTreeNode({
       >
         {displayName}
       </span>
+      {detail ? (
+        <span className="min-w-0 shrink overflow-hidden text-ellipsis whitespace-nowrap text-[12px] text-[var(--text-muted)] opacity-60">
+          {detail}
+        </span>
+      ) : null}
     </button>
   );
 });

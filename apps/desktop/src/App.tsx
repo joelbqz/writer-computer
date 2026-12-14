@@ -8,7 +8,6 @@ import { useKeyboardShortcuts } from "./hooks/use-keyboard-shortcuts";
 import { useMenuEvents } from "./hooks/use-menu-events";
 import { useOpenDrop } from "./hooks/use-open-drop";
 import "./lib/global-recents";
-import "./lib/standalone-watch";
 import "./App.css";
 
 function App() {

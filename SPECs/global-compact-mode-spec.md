@@ -1,5 +1,7 @@
 # Global-Scoped Compact Mode
 
+> Superseded by [virtual-workspaces-spec.md](virtual-workspaces-spec.md): the compact window was removed.
+
 ## Problem
 
 Compact mode is workspace-scoped: it requires an open workspace root, its picker
