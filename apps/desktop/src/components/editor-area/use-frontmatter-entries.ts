@@ -1,21 +1,24 @@
 import { useCallback, useRef, useState } from "react";
 import { useFrontmatter } from "@/hooks/use-frontmatter";
 import {
+  convertEntry,
   makeEntryId,
   parseYamlEntries,
   serializeYamlEntries,
+  setEntryValue,
   type YamlEntry,
+  type YamlEntryKind,
 } from "@/lib/yaml-entries";
 
 // State machine for frontmatter rows:
-//   - A row is either "placeholder" (key === "" && value === "") or "committed".
+//   - A row is either "placeholder" (`isEmptyEntry`) or "committed".
 //   - When frontmatter exists but has no committed entries, show one placeholder.
 //   - A placeholder row focuses its key input on mount (via a ref callback).
 //   - On blur, a row whose key is still empty is removed.
 //   - When the last row is removed, the whole frontmatter block is removed.
 
 function makeEmptyRow(): YamlEntry {
-  return { id: makeEntryId(), key: "", value: "", isComplex: false };
+  return { id: makeEntryId(), key: "", kind: "text", value: "" };
 }
 
 function seedOrParse(frontmatter: string | null): YamlEntry[] {
@@ -69,7 +72,37 @@ export function useFrontmatterEntries(filePath: string) {
 
   const updateEntry = useCallback(
     (index: number, field: "key" | "value", value: string) => {
-      commit(localEntries.map((entry, i) => (i === index ? { ...entry, [field]: value } : entry)));
+      commit(
+        localEntries.map((entry, i) => {
+          if (i !== index) return entry;
+          return field === "key" ? { ...entry, key: value } : setEntryValue(entry, value);
+        }),
+      );
+    },
+    [localEntries, commit],
+  );
+
+  const updateItems = useCallback(
+    (index: number, items: string[]) => {
+      commit(
+        localEntries.map((entry, i) =>
+          i === index && entry.kind === "list" ? { ...entry, items } : entry,
+        ),
+      );
+    },
+    [localEntries, commit],
+  );
+
+  const changeKind = useCallback(
+    (index: number, kind: YamlEntryKind) => {
+      commit(
+        localEntries.map((entry, i) => {
+          if (i !== index) return entry;
+          const converted = convertEntry(entry, kind);
+          if (!converted) throw new Error(`Cannot convert "${entry.key}" to ${kind} without loss`);
+          return converted;
+        }),
+      );
     },
     [localEntries, commit],
   );
@@ -102,6 +135,8 @@ export function useFrontmatterEntries(filePath: string) {
   return {
     entries: localEntries,
     updateEntry,
+    updateItems,
+    changeKind,
     removeEntry,
     addEntry,
     blurEntry,

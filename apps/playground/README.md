@@ -21,6 +21,10 @@ wiki links, search, clipboard) instead of the core subset. Tauri calls are
 stubbed to fail, so local images show as broken and link opening / the native
 clipboard menu do nothing; editing and rendering behave as in the app.
 
+Add `readonly` (`?full&readonly`) to start in reading mode (the
+`editor.read-only` setting); `window.__setReadOnly(true | false)` flips it
+live.
+
 Add `dark` (`?full&dark`) for the app's dark theme tokens. The theme can also
 be flipped live with `document.documentElement.dataset.theme = "light"` (or
 `"dark"`), which is how Mermaid diagrams are checked to recolour without a
@@ -31,3 +35,8 @@ The editor view is on `window.__view` for scripted checks
 `EditorView` class on `window.__EditorView`, so a script can read facets
 (`view.state.facet(window.__EditorView.decorations)`) while diagnosing
 height or decoration churn.
+
+The app's settings store is on `window.__settings`. In `?full` mode the
+editor follows it, so a setting can be flipped live without the settings
+panel:
+`__settings.setState((s) => ({ settings: { ...s.settings, "editor.wrap-code-blocks": true } }))`.

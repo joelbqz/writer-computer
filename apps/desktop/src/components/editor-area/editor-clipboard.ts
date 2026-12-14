@@ -85,6 +85,9 @@ export function editorClipboardExtension(
 ): Extension {
   return EditorView.domEventHandlers({
     paste(event, view) {
+      // Reading mode: CodeMirror's own paste handler ignores the paste. Bail
+      // before the image path, which writes the image to disk first.
+      if (view.state.readOnly) return false;
       if (handleFrontmatterPaste(event, view, getFilePath())) return true;
 
       const items = event.clipboardData?.items;
@@ -105,6 +108,7 @@ export function editorClipboardExtension(
       return false;
     },
     keydown(event, view) {
+      if (view.state.readOnly) return false;
       return handleFrontmatterStart(event, view, getFilePath());
     },
   });

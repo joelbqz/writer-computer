@@ -191,7 +191,7 @@ pub fn index_workspace_impl(
                     return ignore::WalkState::Continue;
                 }
                 if entry.file_type().is_some_and(|ft| ft.is_file())
-                    && entry.path().extension().and_then(|e| e.to_str()) == Some("md")
+                    && crate::markdown::is_markdown_path(entry.path())
                 {
                     let rel = entry
                         .path()
@@ -318,6 +318,25 @@ mod tests {
         let dir = setup_workspace();
         let (index, _dirs) = index_workspace_test(dir.path());
         assert_eq!(index.len(), 3); // readme.md, notes.md, docs/guide.md
+    }
+
+    #[test]
+    fn test_index_workspace_includes_mdx_and_markdown_files() {
+        let dir = setup_workspace();
+        let root = dir.path().to_path_buf();
+        fs::create_dir(root.join("site")).unwrap();
+        fs::write(root.join("site").join("example.mdx"), "# Example").unwrap();
+        fs::write(root.join("long.markdown"), "# Long").unwrap();
+
+        let (index, dirs) = index_workspace_test(dir.path());
+        assert_eq!(index.len(), 5);
+        assert!(index
+            .iter()
+            .any(|f| f.relative_path.ends_with("example.mdx")));
+        assert!(index.iter().any(|f| f.relative_path == "long.markdown"));
+        assert!(dirs.contains(&root.join("site")));
+        let results = fuzzy_search_impl("example", &index, 10);
+        assert!(results.iter().any(|r| r.filename == "example.mdx"));
     }
 
     #[test]

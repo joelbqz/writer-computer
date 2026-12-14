@@ -131,6 +131,24 @@ export function selectionTouchesRange(selection: readonly SelectionRange[], b: R
   return selection.some((range) => rangeTouchesRange(range, b));
 }
 
+const NO_RANGES: readonly SelectionRange[] = [];
+
+/** The selection ranges that unfurl markdown into source. A read-only state
+ *  (reading mode) unfurls nothing: the caret can still move and select text
+ *  to copy, but every mark stays hidden and every widget stays rendered.
+ *  Every selection-driven reveal reads its ranges through here, so the rule
+ *  lives in one place. */
+export function unfurlSelectionRanges(state: EditorState): readonly SelectionRange[] {
+  return state.readOnly ? NO_RANGES : state.selection.ranges;
+}
+
+/** True when a transaction toggled `EditorState.readOnly`. Selection-driven
+ *  decorations rebuild on this, since toggling reading mode changes what the
+ *  same selection reveals. */
+export function readOnlyChanged(startState: EditorState, state: EditorState): boolean {
+  return startState.readOnly !== state.readOnly;
+}
+
 // function rangeSetIncludes<V extends RangeValue>(
 //   from: number,
 //   to: number,

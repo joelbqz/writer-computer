@@ -3,10 +3,9 @@ import { Sidebar } from "./sidebar";
 import { EditorArea } from "./editor-area";
 import { EditorTabs } from "./editor-area/editor-tabs";
 import { SidebarToggleButton } from "./sidebar/sidebar-toggle-button";
-import { CompactFileLayout } from "./compact-file-layout";
 import { WelcomeScreen } from "./welcome";
 import { useSidebar } from "@/hooks/use-sidebar";
-import { useWorkspaceChromeMode, useWorkspaceRoot } from "@/hooks/use-workspace";
+import { useHasWorkspace } from "@/hooks/use-workspace";
 import { useActiveTabKind } from "@/hooks/use-tabs";
 import { resolveAppView } from "@/lib/app-view";
 
@@ -15,14 +14,9 @@ function clampSidebarWidth(width: number, maxSidebarWidth: number) {
 }
 
 export function AppLayout() {
-  const root = useWorkspaceRoot();
-  const chromeMode = useWorkspaceChromeMode();
+  const hasWorkspace = useHasWorkspace();
   const activeTabKind = useActiveTabKind();
-  const appView = resolveAppView(root, chromeMode, activeTabKind);
-  if (appView === "compact-file") {
-    return <CompactFileLayout />;
-  }
-
+  const appView = resolveAppView(hasWorkspace, activeTabKind);
   return <WorkspaceLayout showWelcome={appView === "workspace-welcome"} />;
 }
 

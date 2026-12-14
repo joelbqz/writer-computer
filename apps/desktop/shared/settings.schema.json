@@ -55,6 +55,23 @@
       "default": 2
     },
     {
+      "key": "editor.read-only",
+      "label": "Read-only",
+      "description": "Read notes without editing them. Markdown stays rendered wherever the cursor is, and typing, pasting and checkbox clicks are ignored. Toggle it from the ... menu at the bottom of a note.",
+      "category": "Editor",
+      "type": "boolean",
+      "scope": "global",
+      "default": false
+    },
+    {
+      "key": "editor.wrap-code-blocks",
+      "label": "Wrap Code Blocks",
+      "description": "Wrap long lines in code blocks and frontmatter onto the next line instead of scrolling them sideways",
+      "category": "Editor",
+      "type": "boolean",
+      "default": false
+    },
+    {
       "key": "statusbar.show-words",
       "label": "Words",
       "description": "Show the word count in the status bar",

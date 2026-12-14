@@ -1,4 +1,10 @@
-import { getFileStem, getParentDir, normalizePath } from "./paths";
+import {
+  MARKDOWN_EXTENSIONS,
+  getFileStem,
+  getParentDir,
+  normalizePath,
+  stripMarkdownExtension,
+} from "./paths";
 import type { SearchResult } from "@/types/fs";
 
 export type WikiLinkTarget = { kind: "internal"; path: string } | { kind: "unresolved" };
@@ -61,30 +67,27 @@ export function parseWikiLink(raw: string): ParsedWikiLink {
 
 /**
  * Normalize a raw wiki-link target string for resolution:
- * trim whitespace, normalize backslashes, strip .md/.markdown extension.
+ * trim whitespace, normalize backslashes, strip a markdown extension.
  */
 export function normalizeWikiTarget(raw: string): string {
-  let target = raw.trim().replace(/\\/g, "/");
-  target = target.replace(/^\/+/, "");
-  const lower = target.toLowerCase();
-  if (lower.endsWith(".md")) {
-    target = target.slice(0, -3);
-  } else if (lower.endsWith(".markdown")) {
-    target = target.slice(0, -9);
-  }
-  return target;
+  const target = raw.trim().replace(/\\/g, "/").replace(/^\/+/, "");
+  return stripMarkdownExtension(target);
 }
 
 /**
  * Resolve a wiki-link target to an internal file path or unresolved.
  *
- * - If the target contains `/`, treat it as a workspace-relative path (without extension).
- * - Otherwise, treat it as a stem lookup across the workspace.
- *   Resolves only when exactly one markdown file matches the stem.
+ * - If the target contains `/`, treat it as a workspace-relative path (without
+ *   extension). With no folder root (a virtual workspace) it is relative to
+ *   the current note.
+ * - Otherwise, treat it as a stem lookup across the workspace's index (a
+ *   virtual workspace indexes its own files). Resolves only when exactly
+ *   one markdown file matches the stem. With no folder root, a note with
+ *   that stem next to the current note is the fallback.
  */
 export async function resolveWikiLink(
   raw: string,
-  workspaceRoot: string,
+  workspaceRoot: string | null,
   fuzzySearch: (query: string, limit?: number) => Promise<SearchResult[]>,
   fileExists: (path: string) => Promise<boolean>,
   currentFilePath?: string | null,
@@ -96,15 +99,20 @@ export async function resolveWikiLink(
   }
   if (!target) return { kind: "unresolved" };
 
-  if (target.includes("/")) {
-    const basePath = normalizePath(`${workspaceRoot.replace(/\/$/, "")}/${target}`);
-    const candidatePaths = [`${basePath}.md`, `${basePath}.markdown`];
+  const noteDir = currentFilePath ? getParentDir(currentFilePath) : null;
+  const firstExisting = async (base: string): Promise<WikiLinkTarget> => {
+    const candidatePaths = MARKDOWN_EXTENSIONS.map((ext) => `${base}.${ext}`);
     const existence = await Promise.all(candidatePaths.map((path) => fileExists(path)));
     const matchIndex = existence.findIndex(Boolean);
-    if (matchIndex !== -1) {
-      return { kind: "internal", path: candidatePaths[matchIndex] };
-    }
-    return { kind: "unresolved" };
+    return matchIndex === -1
+      ? { kind: "unresolved" }
+      : { kind: "internal", path: candidatePaths[matchIndex] };
+  };
+
+  if (target.includes("/")) {
+    const base = workspaceRoot ?? noteDir;
+    if (!base) return { kind: "unresolved" };
+    return firstExisting(normalizePath(`${base.replace(/\/$/, "")}/${target}`));
   }
 
   // Stem lookup: find all files whose stem matches (case-insensitive)
@@ -114,6 +122,10 @@ export async function resolveWikiLink(
 
   if (exactMatches.length === 1) {
     return { kind: "internal", path: exactMatches[0].path };
+  }
+
+  if (!workspaceRoot && noteDir && exactMatches.length === 0) {
+    return firstExisting(normalizePath(`${noteDir}/${target}`));
   }
 
   return { kind: "unresolved" };
@@ -148,7 +160,7 @@ export function parseWikiImageEmbedTarget(raw: string): string | null {
  *   fall back to a case-insensitive basename search across the workspace
  *   (`findFileByName`) — Obsidian's default "shortest path" links reference
  *   attachments by bare filename wherever they live.
- * - Without a workspace (compact windows), only note-relative probing
+ * - Without a workspace (a note opened with no folder), only note-relative probing
  *   applies.
  */
 export async function resolveWikiImage(
@@ -200,12 +212,5 @@ export function canonicalWikiTarget(file: SearchResult, allFiles: SearchResult[]
 
   if (!hasDuplicate) return stem;
 
-  return stripMdExtension(file.relative_path);
-}
-
-function stripMdExtension(path: string): string {
-  const lower = path.toLowerCase();
-  if (lower.endsWith(".md")) return path.slice(0, -3);
-  if (lower.endsWith(".markdown")) return path.slice(0, -9);
-  return path;
+  return stripMarkdownExtension(file.relative_path);
 }

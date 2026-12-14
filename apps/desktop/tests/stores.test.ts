@@ -15,13 +15,10 @@ import { useEditorStore } from "../src/stores/editor-store";
 import { useSettingsStore } from "../src/stores/settings-store";
 import { useUIStore } from "../src/stores/ui-store";
 import { useWorkspaceStore } from "../src/stores/workspace-store";
-import { toggleSidebar } from "../src/hooks/use-sidebar";
+import { isSidebarVisibleNow, toggleSidebar } from "../src/hooks/use-sidebar";
 import { toggleTheme } from "../src/hooks/use-theme";
 import { createPendingOpenDrainer, handleOpenPayload } from "../src/hooks/use-open-drop";
 import { getEditorSessionSnapshot } from "../src/stores/editor-store";
-// Side-effect: registers the subscription that re-points the standalone
-// single-file watcher whenever the active file changes in a compact window.
-import "../src/lib/standalone-watch";
 
 const mockedInvoke = vi.mocked(invoke);
 
@@ -59,7 +56,6 @@ describe("workspace-store", () => {
     useWorkspaceStore.setState({
       root: null,
       workspaceGeneration: 0,
-      chromeMode: "workspace",
       directoryCache: new Map(),
       expandedDirs: new Set(),
       pinnedFiles: [],
@@ -247,7 +243,6 @@ describe("editor-store", () => {
       activeTabId: null,
       activeFilePath: null,
     });
-    useWorkspaceStore.setState({ chromeMode: "workspace" });
   });
 
   test("openFile loads file and sets active", async () => {
@@ -552,24 +547,6 @@ describe("editor-store", () => {
     expect(state.tabs.some((tab) => tab.location.kind === "file")).toBe(false);
   });
 
-  test("openCompactFile replaces existing tabs with a single file tab", async () => {
-    mockedInvoke
-      .mockResolvedValueOnce({ path: "/a.md", content: "a", modified_at: 1 })
-      .mockResolvedValueOnce({ path: "/b.md", content: "b", modified_at: 2 })
-      .mockResolvedValueOnce({ path: "/c.md", content: "c", modified_at: 3 });
-
-    await useEditorStore.getState().openFile("/a.md");
-    await useEditorStore.getState().openFileInNewTab("/b.md");
-    await useEditorStore.getState().openCompactFile("/c.md");
-
-    const state = useEditorStore.getState();
-    expect(tabPaths()).toEqual(["/c.md"]);
-    expect(state.activeFilePath).toBe("/c.md");
-    expect(state.openFiles.has("/a.md")).toBe(false);
-    expect(state.openFiles.has("/b.md")).toBe(false);
-    expect(state.openFiles.get("/c.md")?.content).toBe("c");
-  });
-
   test("removePathReferences closes every tab whose current location matches", async () => {
     mockedInvoke
       .mockResolvedValueOnce({ path: "/a.md", content: "a", modified_at: 1 })
@@ -871,7 +848,6 @@ describe("workspace-store removeRecentWorkspace", () => {
     vi.clearAllMocks();
     useWorkspaceStore.setState({
       root: null,
-      chromeMode: "workspace",
       directoryCache: new Map(),
       expandedDirs: new Set(),
       recentWorkspaces: ["/a", "/b", "/c"],
@@ -905,7 +881,6 @@ describe("workspace-store restoreFromBundle", () => {
     vi.clearAllMocks();
     useWorkspaceStore.setState({
       root: null,
-      chromeMode: "workspace",
       directoryCache: new Map(),
       expandedDirs: new Set(),
       pinnedFiles: [],
@@ -921,7 +896,7 @@ describe("workspace-store restoreFromBundle", () => {
     });
   });
 
-  test("workspace+file restore stays in workspace chrome and opens the file as a tab", async () => {
+  test("workspace+file restore opens the file as a tab", async () => {
     mockedInvoke.mockResolvedValue({ path: "/ws/a.md", content: "a", modified_at: 1 });
 
     await useWorkspaceStore.getState().restoreFromBundle({
@@ -932,8 +907,6 @@ describe("workspace-store restoreFromBundle", () => {
       active_file: null,
       open_file: "/ws/a.md",
     });
-
-    expect(useWorkspaceStore.getState().chromeMode).toBe("workspace");
     expect(useWorkspaceStore.getState().root).toBe("/ws");
     await vi.waitFor(() => {
       expect(tabPaths()).toEqual(["/ws/a.md"]);
@@ -946,7 +919,7 @@ describe("handleOpenPayload", () => {
     vi.clearAllMocks();
     useWorkspaceStore.setState({
       root: "/ws",
-      chromeMode: "workspace",
+      virtualFiles: null,
       directoryCache: new Map(),
       expandedDirs: new Set(),
       pinnedFiles: [],
@@ -965,82 +938,169 @@ describe("handleOpenPayload", () => {
   test("same-workspace file payload keeps normal workspace chrome", async () => {
     mockedInvoke.mockResolvedValue({ path: "/ws/a.md", content: "a", modified_at: 1 });
 
-    await handleOpenPayload({ workspace: "/ws", file: "/ws/a.md" });
-
-    expect(useWorkspaceStore.getState().chromeMode).toBe("workspace");
+    await handleOpenPayload({ workspace: "/ws", file: "/ws/a.md", files: [], name: null });
     expect(tabPaths()).toEqual(["/ws/a.md"]);
   });
 
-  test("file-only payload on a workspace window opens a standalone window", async () => {
+  test("files routed to a folder window are handed back to Rust to route again", async () => {
     mockedInvoke.mockResolvedValue(undefined);
 
-    await handleOpenPayload({ workspace: null, file: "/anywhere/note.md" });
-
-    expect(mockedInvoke).toHaveBeenCalledWith("open_file_in_standalone_window", {
-      path: "/anywhere/note.md",
+    await handleOpenPayload({
+      workspace: null,
+      file: null,
+      files: ["/anywhere/note.md"],
+      name: null,
     });
-    expect(useWorkspaceStore.getState().chromeMode).toBe("workspace");
+
+    expect(mockedInvoke).toHaveBeenCalledWith("open_files", { paths: ["/anywhere/note.md"] });
+    expect(useWorkspaceStore.getState().root).toBe("/ws");
     expect(tabPaths()).toEqual([]);
   });
 
-  test("file-only payload on a rootless window enters compact mode and watches the file", async () => {
-    mockedInvoke.mockImplementation((command: string) =>
-      Promise.resolve(
-        command === "read_file"
-          ? { path: "/anywhere/note.md", content: "n", modified_at: 1 }
-          : undefined,
-      ),
-    );
-    useWorkspaceStore.setState({ root: null });
-
-    await handleOpenPayload({ workspace: null, file: "/anywhere/note.md" });
-
-    expect(useWorkspaceStore.getState().chromeMode).toBe("compact-file");
-    expect(tabPaths()).toEqual(["/anywhere/note.md"]);
-    expect(mockedInvoke).toHaveBeenCalledWith("watch_standalone_file", {
-      path: "/anywhere/note.md",
+  test("files on an empty window start a virtual workspace, sidebar closed for one file", async () => {
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "open_virtual_workspace")
+        return { id: "v", files: (args as { files: string[] }).files, epoch: 7 };
+      if (command === "read_file") return { path: "/anywhere/a.md", content: "a", modified_at: 1 };
+      return undefined;
     });
+    useWorkspaceStore.setState({ root: null, virtualFiles: null });
+
+    await handleOpenPayload({ workspace: null, file: null, files: ["/anywhere/a.md"], name: null });
+
+    expect(useWorkspaceStore.getState().virtualFiles).toEqual(["/anywhere/a.md"]);
+    expect(useWorkspaceStore.getState().root).toBeNull();
+    expect(tabPaths()).toEqual(["/anywhere/a.md"]);
+    expect(isSidebarVisibleNow()).toBe(false);
   });
 
-  test("navigating to a linked file in a compact window re-points the watcher", async () => {
-    mockedInvoke.mockImplementation((command, args) =>
-      Promise.resolve(
-        command === "read_file"
-          ? { path: (args as { path?: string })?.path, content: "n", modified_at: 1 }
-          : undefined,
-      ),
-    );
-    useWorkspaceStore.setState({ root: null });
-
-    // Open the first standalone file, then follow an internal link to another.
-    await handleOpenPayload({ workspace: null, file: "/anywhere/a.md" });
-    await useEditorStore.getState().navigateToFile("/anywhere/b.md");
-
-    expect(useWorkspaceStore.getState().chromeMode).toBe("compact-file");
-    expect(tabPaths()).toEqual(["/anywhere/b.md"]);
-    expect(mockedInvoke).toHaveBeenCalledWith("watch_standalone_file", {
-      path: "/anywhere/b.md",
+  test("several files start a virtual workspace with the sidebar open", async () => {
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "open_virtual_workspace")
+        return { id: "v", files: (args as { files: string[] }).files, epoch: 7 };
+      if (command === "read_file")
+        return { path: (args as { path: string }).path, content: "x", modified_at: 1 };
+      return undefined;
     });
+    useWorkspaceStore.setState({ root: null, virtualFiles: null });
+
+    await handleOpenPayload({
+      workspace: null,
+      file: null,
+      files: ["/n/a.md", "/n/b.md"],
+      name: null,
+    });
+
+    expect(useWorkspaceStore.getState().virtualFiles).toEqual(["/n/a.md", "/n/b.md"]);
+    expect(tabPaths()).toEqual(["/n/a.md"]);
+    expect(isSidebarVisibleNow()).toBe(true);
   });
 
-  test("folder payload on a standalone compact window opens a new workspace window", async () => {
+  test("a named virtual workspace keeps its name", async () => {
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "open_virtual_workspace") {
+        const { files, name } = args as { files: string[]; name: string | null };
+        return { id: "v", name, files, epoch: 7 };
+      }
+      if (command === "read_file") return { path: "/n/a.md", content: "a", modified_at: 1 };
+      return undefined;
+    });
+    useWorkspaceStore.setState({ root: null, virtualFiles: null, virtualName: null });
+
+    await handleOpenPayload({ workspace: null, file: null, files: ["/n/a.md"], name: "Review" });
+
+    expect(mockedInvoke).toHaveBeenCalledWith("open_virtual_workspace", {
+      files: ["/n/a.md"],
+      name: "Review",
+    });
+    expect(useWorkspaceStore.getState().virtualName).toBe("Review");
+  });
+
+  test("files on a virtual workspace window join it and the first becomes the tab", async () => {
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "add_virtual_files")
+        return { id: "v", files: ["/n/a.md", ...(args as { files: string[] }).files], epoch: 8 };
+      if (command === "read_file")
+        return { path: (args as { path: string }).path, content: "x", modified_at: 1 };
+      return undefined;
+    });
+    useWorkspaceStore.setState({ root: null, virtualFiles: ["/n/a.md"] });
+
+    await handleOpenPayload({ workspace: null, file: null, files: ["/m/c.md"], name: null });
+
+    expect(mockedInvoke).toHaveBeenCalledWith("add_virtual_files", { files: ["/m/c.md"] });
+    expect(useWorkspaceStore.getState().virtualFiles).toEqual(["/n/a.md", "/m/c.md"]);
+    expect(tabPaths()).toEqual(["/m/c.md"]);
+  });
+
+  test("a note opened by following a link joins the virtual workspace", async () => {
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "add_virtual_files")
+        return { id: "v", name: null, files: ["/n/a.md", "/n/b.md"], epoch: 9 };
+      if (command === "read_file")
+        return { path: (args as { path: string }).path, content: "x", modified_at: 1 };
+      return undefined;
+    });
+    useWorkspaceStore.setState({ root: null, virtualFiles: ["/n/a.md"] });
+
+    await useEditorStore.getState().openFile("/n/a.md");
+    await useEditorStore.getState().navigateToFile("/n/b.md");
+
+    await vi.waitFor(() => {
+      expect(useWorkspaceStore.getState().virtualFiles).toEqual(["/n/a.md", "/n/b.md"]);
+    });
+    expect(mockedInvoke).toHaveBeenCalledWith("add_virtual_files", { files: ["/n/b.md"] });
+  });
+
+  test("removing a note from the virtual workspace closes its tab", async () => {
+    mockedInvoke.mockImplementation(async (command: string, args?: unknown) => {
+      if (command === "remove_virtual_file")
+        return { id: "v", name: null, files: ["/n/a.md"], epoch: 10 };
+      if (command === "read_file")
+        return { path: (args as { path: string }).path, content: "x", modified_at: 1 };
+      return undefined;
+    });
+    useWorkspaceStore.setState({ root: null, virtualFiles: ["/n/a.md", "/n/b.md"] });
+    await useEditorStore.getState().openFile("/n/b.md");
+
+    await useWorkspaceStore.getState().removeVirtualFile("/n/b.md");
+
+    expect(tabPaths()).not.toContain("/n/b.md");
+    expect(useWorkspaceStore.getState().virtualFiles).toEqual(["/n/a.md"]);
+  });
+
+  test("a folder opened on a virtual workspace window gets its own window", async () => {
     mockedInvoke.mockResolvedValue(undefined);
-    useWorkspaceStore.setState({ root: null, chromeMode: "compact-file" });
+    useWorkspaceStore.setState({ root: null, virtualFiles: ["/n/a.md"] });
 
-    await handleOpenPayload({ workspace: "/other", file: null });
+    await handleOpenPayload({ workspace: "/other", file: null, files: [], name: null });
 
     expect(mockedInvoke).toHaveBeenCalledWith("open_workspace_in_new_window", {
       path: "/other",
       file: null,
     });
-    expect(useWorkspaceStore.getState().chromeMode).toBe("compact-file");
-    expect(useWorkspaceStore.getState().root).toBeNull();
+    expect(useWorkspaceStore.getState().virtualFiles).toEqual(["/n/a.md"]);
+  });
+  test("a folder with a file opens here, the file as its tab, when the window is empty", async () => {
+    mockedInvoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "open_workspace") return { root: "/vault", name: "vault", file_count: 1 };
+      if (cmd === "read_directory") return [];
+      if (cmd === "get_recent_workspaces") return ["/vault"];
+      if (cmd === "read_file") return { path: "/vault/a.md", content: "a", modified_at: 1 };
+      return null;
+    });
+    useWorkspaceStore.setState({ root: null });
+
+    await handleOpenPayload({ workspace: "/vault", file: "/vault/a.md", files: [], name: null });
+
+    expect(useWorkspaceStore.getState().root).toBe("/vault");
+    expect(tabPaths()).toEqual(["/vault/a.md"]);
   });
 
   test("different workspace payload delegates to a new window", async () => {
     mockedInvoke.mockResolvedValue(undefined);
 
-    await handleOpenPayload({ workspace: "/other", file: "/other/a.md" });
+    await handleOpenPayload({ workspace: "/other", file: "/other/a.md", files: [], name: null });
 
     expect(mockedInvoke).toHaveBeenCalledWith("open_workspace_in_new_window", {
       path: "/other",
@@ -1151,7 +1211,6 @@ describe("workspace-store closeWorkspace", () => {
     mockedInvoke.mockResolvedValue(undefined);
     useWorkspaceStore.setState({
       root: "/test",
-      chromeMode: "workspace",
       isIndexing: true,
       directoryCache: new Map([["/test", []]]),
       expandedDirs: new Set(["/test/dir"]),

@@ -1,9 +1,8 @@
-import { useSettingsStore } from "@/stores/settings-store";
+import { setSidebarVisible } from "@/hooks/use-sidebar";
 import { useWorkspaceStore } from "@/stores/workspace-store";
 
 interface RevealOptions {
-  /** If the sidebar is currently hidden, flip the setting back on before
-   *  scrolling. Used by the explicit "Reveal in sidebar" menu action. */
+  /** If the sidebar is currently hidden, show it before scrolling. Used by the explicit "Reveal in sidebar" menu action. */
   showSidebar?: boolean;
 }
 
@@ -53,12 +52,8 @@ export async function revealPathInSidebar(path: string, opts: RevealOptions = {}
   const token = ++latestToken;
 
   if (opts.showSidebar) {
-    const settings = useSettingsStore.getState();
-    const isVisible = settings.settings["appearance.sidebar-visible"] !== false;
-    if (!isVisible) {
-      await settings.setSetting("appearance.sidebar-visible", true);
-      if (token !== latestToken) return;
-    }
+    await setSidebarVisible(true);
+    if (token !== latestToken) return;
   }
 
   const { root } = useWorkspaceStore.getState();

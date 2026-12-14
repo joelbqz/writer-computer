@@ -30,6 +30,11 @@ describe("normalizeWikiTarget", () => {
     expect(normalizeWikiTarget("Roadmap.markdown")).toBe("Roadmap");
   });
 
+  test("strips .mdx extension", () => {
+    expect(normalizeWikiTarget("Roadmap.mdx")).toBe("Roadmap");
+    expect(normalizeWikiTarget("docs/Roadmap.MDX")).toBe("docs/Roadmap");
+  });
+
   test("strips extension case-insensitively", () => {
     expect(normalizeWikiTarget("Roadmap.MD")).toBe("Roadmap");
     expect(normalizeWikiTarget("Roadmap.Markdown")).toBe("Roadmap");
@@ -106,6 +111,55 @@ function makeResult(overrides: Partial<SearchResult> & { path: string }): Search
 }
 
 describe("resolveWikiLink", () => {
+  test("without a folder root, a stem resolves through the workspace's index", async () => {
+    const fuzzySearch = vi.fn().mockResolvedValue([
+      makeResult({
+        path: "/a/notes/open-questions.md",
+        filename: "open-questions.md",
+        relative_path: "notes/open-questions.md",
+      }),
+    ]);
+    const fileExists = vi.fn();
+
+    const result = await resolveWikiLink(
+      "open-questions",
+      null,
+      fuzzySearch,
+      fileExists,
+      "/a/plans/launch-plan.md",
+    );
+    expect(result).toEqual({ kind: "internal", path: "/a/notes/open-questions.md" });
+  });
+
+  test("without a folder root, an unlisted stem falls back to a note beside the current one", async () => {
+    const fuzzySearch = vi.fn().mockResolvedValue([]);
+    const fileExists = vi.fn(async (path: string) => path === "/a/plans/budget.md");
+
+    const result = await resolveWikiLink(
+      "budget",
+      null,
+      fuzzySearch,
+      fileExists,
+      "/a/plans/launch-plan.md",
+    );
+    expect(result).toEqual({ kind: "internal", path: "/a/plans/budget.md" });
+  });
+
+  test("without a folder root, a path target is relative to the current note", async () => {
+    const fuzzySearch = vi.fn();
+    const fileExists = vi.fn(async (path: string) => path === "/a/plans/sub/detail.md");
+
+    const result = await resolveWikiLink(
+      "sub/detail",
+      null,
+      fuzzySearch,
+      fileExists,
+      "/a/plans/launch-plan.md",
+    );
+    expect(result).toEqual({ kind: "internal", path: "/a/plans/sub/detail.md" });
+    expect(fuzzySearch).not.toHaveBeenCalled();
+  });
+
   test("resolves unique stem to internal path", async () => {
     const fuzzySearch = vi
       .fn()
@@ -195,6 +249,14 @@ describe("resolveWikiLink", () => {
 
     const result = await resolveWikiLink("Notes.markdown", "/vault", fuzzySearch, fileExists);
     expect(result).toEqual({ kind: "internal", path: "/vault/Notes.md" });
+  });
+
+  test("resolves a path target to an .mdx file", async () => {
+    const fuzzySearch = vi.fn();
+    const fileExists = vi.fn(async (path: string) => path === "/vault/docs/Intro.mdx");
+
+    const result = await resolveWikiLink("docs/Intro", "/vault", fuzzySearch, fileExists);
+    expect(result).toEqual({ kind: "internal", path: "/vault/docs/Intro.mdx" });
   });
 
   test("returns unresolved for empty target", async () => {
@@ -494,7 +556,7 @@ describe("resolveWikiImage", () => {
     expect(findFileByName).not.toHaveBeenCalled();
   });
 
-  test("resolves note-relative without a workspace (compact mode)", async () => {
+  test("resolves note-relative without a workspace", async () => {
     const fileExists = vi.fn(async (p: string) => p === "/anywhere/pic.png");
     const result = await resolveWikiImage("pic.png", null, "/anywhere/note.md", fileExists, noFind);
     expect(result).toBe("/anywhere/pic.png");

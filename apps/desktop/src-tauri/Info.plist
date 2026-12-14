@@ -9,6 +9,7 @@
       <array>
         <string>md</string>
         <string>markdown</string>
+        <string>mdx</string>
       </array>
       <key>CFBundleTypeName</key>
       <string>md</string>
@@ -27,6 +28,17 @@
       <key>LSItemContentTypes</key>
       <array>
         <string>public.folder</string>
+      </array>
+    </dict>
+  </array>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key>
+      <string>Writer open link</string>
+      <key>CFBundleURLSchemes</key>
+      <array>
+        <string>writer</string>
       </array>
     </dict>
   </array>

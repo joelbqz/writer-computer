@@ -7,7 +7,7 @@ import {
   Transaction,
 } from "@codemirror/state";
 import { EditorView, ViewPlugin } from "@codemirror/view";
-import { unfurlFreezeFacet } from "@/lib/prosemark-core/main";
+import { unfurlFreezeFacet, unfurlSelectionRanges } from "@/lib/prosemark-core/main";
 
 /**
  * Pointer-drag selection gate.
@@ -74,7 +74,7 @@ function rangesTouchInclusive(
  * or the fallback.
  */
 function getEffectiveSelectionRanges(state: EditorState): readonly SelectionRange[] {
-  return state.field(dragFrozenSelectionField, false) ?? state.selection.ranges;
+  return state.field(dragFrozenSelectionField, false) ?? unfurlSelectionRanges(state);
 }
 
 /**
@@ -104,6 +104,8 @@ function shouldStartDragGate(
   event: { isPrimary: boolean; button: number; target: EventTarget | null },
 ): { effects: StateEffect<readonly SelectionRange[]> } | null {
   if (!event.isPrimary || event.button !== 0) return null;
+  // Reading mode unfurls nothing, so there is nothing to freeze.
+  if (state.readOnly) return null;
   // Duck-type for `closest` rather than `instanceof Element` so this is
   // testable in a node environment (jsdom isn't pulled in for the unit suite).
   // Production targets always satisfy the duck check.

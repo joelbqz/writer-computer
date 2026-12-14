@@ -1,5 +1,5 @@
 import { EditorView, ViewPlugin, drawSelection } from "@codemirror/view";
-import { type Compartment, type Extension, Prec } from "@codemirror/state";
+import { Compartment, type Extension, Prec } from "@codemirror/state";
 import { html } from "@codemirror/lang-html";
 import { markdown } from "@codemirror/lang-markdown";
 import { history } from "@codemirror/commands";
@@ -7,12 +7,14 @@ import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { tags } from "@lezer/highlight";
 import { GFM } from "@lezer/markdown";
+import { codeBlockWrapFacet } from "@/lib/prosemark-core/codeFenceScroll";
 import {
   prosemarkBasicSetup,
   prosemarkBaseThemeSetup,
   prosemarkMarkdownSyntaxExtensions,
 } from "@/lib/prosemark-core/main";
 import * as editorApi from "@/hooks/editor-api";
+import { useSettingsStore } from "@/stores/settings-store";
 import { dragFreezeExtensions } from "./drag-selection-gate";
 import { editorBodyContextMenuExtension } from "./editor-body-menu";
 import { editorClipboardExtension } from "./editor-clipboard";
@@ -25,6 +27,7 @@ import { linkNavigationExtension } from "./link-navigation";
 import { markdownFormatting } from "./markdown-formatting";
 import { mathDecorations } from "./math-decorations";
 import { mermaidDecorations } from "./mermaid-decorations";
+import { readOnlyModeExtensions } from "./read-only-mode";
 import { tableDecorations } from "./table-decorations";
 import { viewportParsePlugin } from "./viewport-parse";
 import { wikiLinkExtension } from "./wiki-link-extension";
@@ -51,6 +54,30 @@ function focusOnRevealExtension(isDisposed: () => boolean): Extension {
 
     return { destroy: () => mo.disconnect() };
   });
+}
+
+const WRAP_CODE_BLOCKS_KEY = "editor.wrap-code-blocks";
+
+const readWrapCodeBlocks = () =>
+  useSettingsStore.getState().settings[WRAP_CODE_BLOCKS_KEY] === true;
+
+// Feed the `editor.wrap-code-blocks` setting into `codeBlockWrapFacet`. The
+// starting value is read when the state is created (settings hydrate before
+// the editor mounts); later changes reconfigure the compartment, so an open
+// note rewraps the moment the setting flips.
+function codeBlockWrapSettingExtension(): Extension {
+  const compartment = new Compartment();
+  return [
+    compartment.of(codeBlockWrapFacet.of(readWrapCodeBlocks())),
+    ViewPlugin.define((view) => {
+      const unsubscribe = useSettingsStore.subscribe(() => {
+        const wrap = readWrapCodeBlocks();
+        if (wrap === view.state.facet(codeBlockWrapFacet)) return;
+        view.dispatch({ effects: compartment.reconfigure(codeBlockWrapFacet.of(wrap)) });
+      });
+      return { destroy: unsubscribe };
+    }),
+  ];
 }
 
 const headingWeightHighlight = Prec.highest(
@@ -96,8 +123,13 @@ export function createEditorExtensions(
   getFilePath: () => string,
   isDisposed: () => boolean,
   historyCompartment: Compartment,
+  readOnlyCompartment: Compartment,
+  readOnly: boolean,
 ): Extension[] {
   return [
+    // Reading mode lives in its own compartment so the setting can toggle it
+    // on a live view. See `read-only-mode.ts`.
+    readOnlyCompartment.of(readOnlyModeExtensions(readOnly)),
     markdown({
       codeLanguages: languages,
       extensions: [GFM, prosemarkMarkdownSyntaxExtensions, htmlBlockParserExtension],
@@ -109,6 +141,7 @@ export function createEditorExtensions(
     // (reconfigure out and back in) without tearing down the rest of the setup.
     historyCompartment.of(history()),
     prosemarkBasicSetup(),
+    codeBlockWrapSettingExtension(),
     editorSearchExtensions,
     // Freeze unfurl/fold decisions while a pointer drag is in flight, so the
     // text doesn't reflow under the cursor as the live selection sweeps

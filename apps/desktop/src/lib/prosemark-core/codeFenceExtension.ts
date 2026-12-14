@@ -9,8 +9,11 @@ import {
   CODE_LINE_CLASS,
   CODE_LINE_FIRST_CLASS,
   CODE_LINE_LAST_CLASS,
+  CODE_LINE_WRAP_CLASS,
   codeBlockScrollExtension,
   codeBlockScrollField,
+  codeBlockWrapChanged,
+  codeBlockWrapFacet,
   isCodeBlockNode,
 } from "./codeFenceScroll";
 import { renderedRanges, renderedRangesChanged, treeChanged } from "./utils";
@@ -24,11 +27,13 @@ type Range = { from: number; to: number };
 
 /** Line decorations for every fenced code / frontmatter block touching
  *  `ranges`, with each block's horizontal scroll `offsets` (by block start)
- *  rendered as a negative `text-indent` on all of its lines. */
+ *  rendered as a negative `text-indent` on all of its lines. When `wrap` is
+ *  set the lines wrap instead and the offsets are not rendered. */
 const buildCodeBlockDecorations = (
   state: EditorState,
   ranges: readonly Range[],
   offsets: ReadonlyMap<number, number>,
+  wrap = false,
 ): DecorationSet => {
   const builder = new RangeSetBuilder<Decoration>();
 
@@ -72,7 +77,7 @@ const buildCodeBlockDecorations = (
             code = state.doc.sliceString(codeStart, codeEnd);
           }
 
-          const offset = offsets.get(node.from) ?? 0;
+          const offset = wrap ? 0 : (offsets.get(node.from) ?? 0);
           const attributes = offset > 0 ? { style: `text-indent:-${offset}px` } : undefined;
 
           for (let pos = node.from; pos <= node.to; ) {
@@ -86,7 +91,7 @@ const buildCodeBlockDecorations = (
               Decoration.line({
                 class: `${CODE_LINE_CLASS} ${isFirstLine ? CODE_LINE_FIRST_CLASS : ""} ${
                   isLastLine ? CODE_LINE_LAST_CLASS : ""
-                }`,
+                } ${wrap ? CODE_LINE_WRAP_CLASS : ""}`,
                 ...(attributes ? { attributes } : {}),
               }),
             );
@@ -116,6 +121,7 @@ const codeBlockDecorations = (view: EditorView) =>
     view.state,
     renderedRanges(view),
     view.state.field(codeBlockScrollField),
+    view.state.facet(codeBlockWrapFacet),
   );
 
 class CodeBlockInfoWidget extends WidgetType {
@@ -177,6 +183,7 @@ const codeBlockDecorationsPlugin = ViewPlugin.fromClass(
         update.docChanged ||
         renderedRangesChanged(update) ||
         treeChanged(update) ||
+        codeBlockWrapChanged(update) ||
         update.state.field(codeBlockScrollField) !== update.startState.field(codeBlockScrollField)
       ) {
         this.decorations = codeBlockDecorations(update.view);
@@ -208,6 +215,12 @@ const codeFenceThemeSpec = {
     // as one through the `text-indent` decoration on each of its lines.
     whiteSpace: "pre",
     overflowX: "clip",
+  },
+  // The `editor.wrap-code-blocks` setting: long lines wrap like prose, breaking
+  // inside a token (a long JSON string) when there is no space to break at.
+  ".cm-fenced-code-line.cm-fenced-code-line-wrap": {
+    whiteSpace: "pre-wrap",
+    overflowWrap: "anywhere",
   },
   // In case the active line color changes
   ".cm-activeLine.cm-fenced-code-line": {

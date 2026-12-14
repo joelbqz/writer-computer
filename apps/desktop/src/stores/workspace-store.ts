@@ -7,13 +7,16 @@ import { getPreference, setPreference } from "@/lib/preferences";
 import { saveSession, loadSession } from "@/lib/session";
 import { getEditorSessionSnapshot, useEditorStore } from "@/stores/editor-store";
 
-export type WorkspaceChromeMode = "workspace" | "compact-file";
-
 interface WorkspaceState {
   root: string | null;
+  /** The files of this window's virtual workspace (a list of files instead
+   *  of a folder; `SPECs/virtual-workspaces-spec.md`). `null` for folder
+   *  workspaces and empty windows. Never set together with `root`. */
+  virtualFiles: string[] | null;
+  /** The virtual workspace's name (`writer --name`), if it has one. */
+  virtualName: string | null;
   workspaceEpoch: number | null;
   workspaceGeneration: number;
-  chromeMode: WorkspaceChromeMode;
   fileCount: number;
   isIndexing: boolean;
   isStartupResolved: boolean;
@@ -24,11 +27,17 @@ interface WorkspaceState {
   recentWorkspaces: string[];
 
   openWorkspace: (path: string) => Promise<void>;
+  /** Make this window a virtual workspace of `files`, replacing whatever
+   *  it held. */
+  openVirtualWorkspace: (files: string[], name?: string | null) => Promise<void>;
+  /** Add files to this window's virtual workspace. */
+  addVirtualFiles: (files: string[]) => Promise<void>;
+  /** Take a file out of this window's virtual workspace (the file stays). */
+  removeVirtualFile: (path: string) => Promise<void>;
   /** Hydrate from a prefetched `RestoreWorkspaceResponse` (startup cold-path
    *  and user-initiated switches via the `restore_workspace` IPC). */
   restoreFromBundle: (bundle: RestoreWorkspaceResponse) => Promise<void>;
   closeWorkspace: () => Promise<void>;
-  setChromeMode: (mode: WorkspaceChromeMode) => void;
   setStartupResolved: () => void;
   refreshDirectory: (path: string) => Promise<void>;
   toggleDirectory: (path: string) => Promise<void>;
@@ -92,9 +101,10 @@ function withNextWorkspaceGeneration(
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   root: null,
+  virtualFiles: null,
+  virtualName: null,
   workspaceEpoch: null,
   workspaceGeneration: 0,
-  chromeMode: "workspace",
   fileCount: 0,
   isIndexing: false,
   isStartupResolved: false,
@@ -138,8 +148,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set((state) =>
       withNextWorkspaceGeneration(state, {
         root: info.root,
+        virtualFiles: null,
+        virtualName: null,
         workspaceEpoch: info.epoch,
-        chromeMode: "workspace",
         fileCount: info.file_count,
         isIndexing: true,
         directoryCache: new Map([[info.root, entries]]),
@@ -160,6 +171,45 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     useEditorStore.getState().ensureLauncherTab();
   },
 
+  openVirtualWorkspace: async (files: string[], name: string | null = null) => {
+    useEditorStore.setState({
+      openFiles: new Map(),
+      tabs: [],
+      activeTabId: null,
+      activeFilePath: null,
+    });
+    const info = await tauri.openVirtualWorkspace(files, name);
+    set((state) =>
+      withNextWorkspaceGeneration(state, {
+        root: null,
+        virtualFiles: info.files,
+        virtualName: info.name,
+        workspaceEpoch: info.epoch,
+        fileCount: info.files.length,
+        isIndexing: false,
+        directoryCache: new Map(),
+        expandedDirs: new Set(),
+        pinnedFiles: [],
+        sidebarMetadataVersion: 0,
+      }),
+    );
+  },
+
+  addVirtualFiles: async (files: string[]) => {
+    if (!get().virtualFiles) return;
+    const info = await tauri.addVirtualFiles(files);
+    set({ virtualFiles: info.files, workspaceEpoch: info.epoch, fileCount: info.files.length });
+  },
+
+  removeVirtualFile: async (path: string) => {
+    if (!get().virtualFiles) return;
+    const info = await tauri.removeVirtualFile(path);
+    set({ virtualFiles: info.files, workspaceEpoch: info.epoch, fileCount: info.files.length });
+    // The sidebar lists every note open in a virtual workspace (see the
+    // subscription below), so a removed note's tabs close with it.
+    useEditorStore.getState().removePathReferences(path);
+  },
+
   closeWorkspace: async () => {
     const root = get().root;
     if (!root) return;
@@ -176,8 +226,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set((state) =>
       withNextWorkspaceGeneration(state, {
         root: null,
+        virtualFiles: null,
+        virtualName: null,
         workspaceEpoch: null,
-        chromeMode: "workspace",
         fileCount: 0,
         directoryCache: new Map(),
         expandedDirs: new Set(),
@@ -200,8 +251,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set((state) =>
       withNextWorkspaceGeneration(state, {
         root: bundle.workspace.root,
+        virtualFiles: null,
+        virtualName: null,
         workspaceEpoch: bundle.workspace.epoch,
-        chromeMode: "workspace",
         fileCount: bundle.workspace.file_count,
         isIndexing: true,
         directoryCache: new Map([[bundle.workspace.root, bundle.entries]]),
@@ -233,16 +285,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }
 
     if (bundle.open_file) {
-      // Workspace+file open (open_workspace_in_new_window with a file):
-      // the requested file becomes a normal tab in workspace chrome.
+      // A markdown file opened in its folder: the file becomes the tab.
       void useEditorStore.getState().openFile(bundle.open_file);
       return;
     }
 
     useEditorStore.getState().ensureLauncherTab();
   },
-
-  setChromeMode: (mode) => set({ chromeMode: mode }),
 
   setStartupResolved: () => set({ isStartupResolved: true }),
 
@@ -432,6 +481,21 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
 // Recent workspaces are hydrated by resolveStartup() via get_startup_state before the first render.
 
+// Single write path keeping a virtual workspace's list in step with its tabs:
+// a note that becomes active in it (followed link, back/forward, a search
+// result) joins the list, so it shows in the sidebar and is watched for
+// outside changes like the rest. Registered unconditionally (no SSR here) so
+// unit tests exercise it.
+useEditorStore.subscribe((state, prev) => {
+  const path = state.activeFilePath;
+  if (!path || path === prev.activeFilePath) return;
+  const { virtualFiles, addVirtualFiles } = useWorkspaceStore.getState();
+  if (!virtualFiles || virtualFiles.includes(path)) return;
+  addVirtualFiles([path]).catch((error: unknown) => {
+    console.error("Failed to add a note to the virtual workspace", error);
+  });
+});
+
 // Save session whenever tabs change (debounced) and on window close
 if (typeof window !== "undefined") {
   let sessionSaveTimer: ReturnType<typeof setTimeout> | null = null;
@@ -440,8 +504,7 @@ if (typeof window !== "undefined") {
     if (state.tabs === prev.tabs && state.activeTabId === prev.activeTabId) return;
     if (sessionSaveTimer) clearTimeout(sessionSaveTimer);
     sessionSaveTimer = setTimeout(() => {
-      // Standalone compact windows have no root, so they never persist a
-      // session — the root check covers both cases.
+      // A window with no folder never persists a session.
       const root = useWorkspaceStore.getState().root;
       if (!root) return;
       const snapshot = getEditorSessionSnapshot(useEditorStore.getState());

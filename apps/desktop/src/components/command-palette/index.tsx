@@ -17,7 +17,7 @@ import {
   useSetCommandPaletteSearch,
 } from "@/hooks/use-command-palette";
 import { useSidebar } from "@/hooks/use-sidebar";
-import { useCloseWorkspace, useIsCompactFileMode, useWorkspace } from "@/hooks/use-workspace";
+import { useCloseWorkspace, useWorkspace } from "@/hooks/use-workspace";
 import {
   useActiveFilePath,
   useActiveTabId,
@@ -28,10 +28,12 @@ import {
   useOpenTabs,
 } from "@/hooks/use-tabs";
 import { useTheme } from "@/hooks/use-theme";
+import { useBooleanSetting, useSetSetting } from "@/hooks/use-settings";
 import { resetZoom, zoomIn, zoomOut } from "@/hooks/zoom-api";
 import { useFuzzySearch } from "./use-fuzzy-search";
 import { useGlobalRecentFiles } from "@/hooks/use-global-recent-files";
-import { openStandaloneFile } from "@/hooks/use-open-drop";
+import { openFolder } from "@/hooks/use-open-drop";
+import { useWorkspaceStore } from "@/stores/workspace-store";
 import { settingsKind } from "@/components/editor-area/page-kinds/settings";
 import { getFileName, getFileStem, getParentDir } from "@/lib/paths";
 import {
@@ -75,7 +77,11 @@ export function CommandPalette() {
   const search = useCommandPaletteSearch();
   const setSearch = useSetCommandPaletteSearch();
   const { toggleSidebar } = useSidebar();
-  const { root, isIndexing, openWorkspace } = useWorkspace();
+  const readOnly = useBooleanSetting("editor.read-only", false);
+  const setSetting = useSetSetting();
+  const { root, virtualFiles, isIndexing } = useWorkspace();
+  // A folder or a virtual workspace has a file index to search.
+  const hasIndex = root !== null || virtualFiles !== null;
   const closeWorkspace = useCloseWorkspace();
   const openFile = useOpenFile();
   const closeActiveTab = useCloseActiveTab();
@@ -85,27 +91,34 @@ export function CommandPalette() {
   const tabs = useOpenTabs();
   const { toggleTheme } = useTheme();
   const openSettingsTab = useOpenSettingsTab();
-  const isCompactFileMode = useIsCompactFileMode();
 
   const isCreateIntent = intent === "create-file";
   const trimmedSearch = search.trim();
   const fileQuery = isCreateIntent ? "" : search;
-  // Standalone compact windows have no workspace index — search filters the
-  // global recents list client-side instead of hitting fuzzy_search.
-  const results = useFuzzySearch(isCompactFileMode ? "" : fileQuery);
-  const { files: globalRecents } = useGlobalRecentFiles(30, isOpen && isCompactFileMode);
-  // In standalone mode new files are created next to the active file.
+  // With no workspace there is no index — search filters the global recents
+  // list client-side instead of hitting fuzzy_search.
+  const results = useFuzzySearch(hasIndex ? fileQuery : "");
+  const { files: globalRecents } = useGlobalRecentFiles(30, isOpen && !hasIndex);
+  // Without a folder new notes are created next to the active one.
   const createBaseDir = root ?? (activeFilePath ? getParentDir(activeFilePath) : null);
   const createPath =
     createBaseDir && trimmedSearch ? toCreatePath(createBaseDir, trimmedSearch) : null;
 
-  function handleSelect(path: string) {
-    void (isCompactFileMode ? openStandaloneFile(path) : openFile(path));
-    close();
+  // In a workspace a search result opens as a tab. With none (the welcome
+  // screen) a recent note opens like a Finder open.
+  function openNote(path: string) {
+    return hasIndex ? openFile(path) : tauri.openFiles([path]);
   }
 
-  function openCreated(path: string) {
-    return isCompactFileMode ? openStandaloneFile(path) : openFile(path);
+  // A note created in a virtual workspace joins it.
+  async function openCreated(path: string) {
+    if (virtualFiles) await useWorkspaceStore.getState().addVirtualFiles([path]);
+    await openNote(path);
+  }
+
+  function handleSelect(path: string) {
+    void openNote(path);
+    close();
   }
 
   function handleCreate() {
@@ -143,78 +156,56 @@ export function CommandPalette() {
 
   async function handleOpenWorkspace() {
     const picked = await tauri.pickWorkspace();
-    if (picked) {
-      // Standalone compact windows stay pure — workspaces open elsewhere.
-      if (isCompactFileMode) {
-        await tauri.openWorkspaceInNewWindow(picked);
-      } else {
-        await openWorkspace(picked);
-      }
-    }
+    if (picked) await openFolder(picked);
     close();
   }
 
   type Command = { id: string; label: string; description: string; run: () => void };
 
   const commands: Command[] = [
-    root &&
-      !isCompactFileMode && {
-        id: "toggle-sidebar",
-        label: "Toggle Sidebar",
-        description: "Command",
-        run: () => {
-          toggleSidebar();
-          close();
-        },
+    hasIndex && {
+      id: "toggle-sidebar",
+      label: "Toggle Sidebar",
+      description: "Command",
+      run: () => {
+        toggleSidebar();
+        close();
       },
-    (root || (isCompactFileMode && activeFilePath)) && {
+    },
+    (root || activeFilePath) && {
       id: "new-file",
       label: "Create New File",
       description: "Command",
       run: () => openCommandPalette("create-file"),
     },
-    isCompactFileMode &&
+    virtualFiles &&
       activeFilePath && {
-        id: "open-folder-as-workspace",
-        label: "Open Containing Folder as Workspace",
+        id: "open-note-folder",
+        label: "Open Note's Folder",
         description: "Command",
         run: () => {
-          // Compact windows stay pure: the folder opens in its own window,
-          // with this note as its first tab.
-          void tauri.openWorkspaceInNewWindow(getParentDir(activeFilePath), activeFilePath);
+          void tauri.openNoteFolder(activeFilePath);
           close();
         },
       },
-    root &&
-      activeFilePath && {
-        id: "open-in-compact-window",
-        label: "Open File in Compact Window",
-        description: "Command",
-        run: () => {
-          void tauri.openFileInStandaloneWindow(activeFilePath);
-          close();
-        },
+    activeTabId && {
+      id: "close-tab",
+      label: "Close Current Tab",
+      description: "Command",
+      run: () => {
+        closeActiveTab();
+        close();
       },
-    activeTabId &&
-      !isCompactFileMode && {
-        id: "close-tab",
-        label: "Close Current Tab",
-        description: "Command",
-        run: () => {
-          closeActiveTab();
-          close();
-        },
+    },
+    tabs.length > 0 && {
+      id: "close-all",
+      label: "Close All Tabs",
+      description: "Command",
+      run: () => {
+        for (const tab of tabs) closeTab(tab.id);
+        close();
       },
-    tabs.length > 0 &&
-      !isCompactFileMode && {
-        id: "close-all",
-        label: "Close All Tabs",
-        description: "Command",
-        run: () => {
-          for (const tab of tabs) closeTab(tab.id);
-          close();
-        },
-      },
+    },
     {
       id: "open-workspace",
       label: "Open Workspace",
@@ -227,6 +218,15 @@ export function CommandPalette() {
       description: "Command",
       run: () => {
         closeWorkspace();
+        close();
+      },
+    },
+    {
+      id: "toggle-read-only",
+      label: readOnly ? "Turn Off Read-only Mode" : "Turn On Read-only Mode",
+      description: "Command",
+      run: () => {
+        void setSetting("editor.read-only", !readOnly);
         close();
       },
     },
@@ -277,10 +277,9 @@ export function CommandPalette() {
     },
   ].filter((c): c is Command => Boolean(c));
 
-  const visibleFiles: SearchResult[] =
-    !isCreateIntent && trimmedSearch && !isCompactFileMode ? results : [];
+  const visibleFiles: SearchResult[] = !isCreateIntent && trimmedSearch && hasIndex ? results : [];
   const visibleRecents: RecentFile[] =
-    !isCreateIntent && isCompactFileMode && trimmedSearch
+    !isCreateIntent && !hasIndex && trimmedSearch
       ? globalRecents.filter(
           (entry) =>
             matchesSearch(entry.title ?? "", trimmedSearch) ||
@@ -349,7 +348,7 @@ export function CommandPalette() {
               visibleRecents.length === 0 &&
               visibleCommands.length === 0 && (
                 <CommandEmpty>
-                  {isIndexing && trimmedSearch && !isCompactFileMode
+                  {isIndexing && trimmedSearch && root
                     ? "Indexing workspace..."
                     : "No results found."}
                 </CommandEmpty>

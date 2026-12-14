@@ -17,10 +17,15 @@ To open an Obsidian vault, open the vault's folder. Writer doesn't need anything
 
 ## Open a single note
 
-Open a `.md` or `.markdown` file with Writer, from Finder's **Open With** menu, by dragging it onto Writer, or with `writer note.md`, and it opens in a compact window of its own, with no sidebar, tabs or status bar. Click the note's title at the top to switch to one of your recent notes. From a workspace, **Open File in Compact Window** in the command palette does the same for the note you're on.
+Open a `.md`, `.markdown` or `.mdx` file with Writer, from Finder, by dragging it onto Writer, or with `writer note.md`, and it opens in a window of its own with just that note: tabs, search and Preferences work as usual, and the sidebar (closed to start with) lists the note. Notes you open from Finder or drag onto that window afterwards join it, so the sidebar lists everything you opened. A note that belongs to a folder you already have open in Writer opens as a tab in that folder's window instead.
+
+`writer a.md b.md c.md` opens the notes together in a new window, and `writer --add d.md` adds a note to the window you used last. Add `--name "Release review"` to name the window's set of notes; with `--add`, the name picks which window to add to (and starts one if there isn't one yet). This is handy for scripts and AI agents that want to show you a set of files.
+
+To see the rest of the folder a note lives in, run **Open Note's Folder** from the command palette: its vault or git repository (or else its own folder) opens as a workspace.
 
 ## What Writer does with your files
 
+- **Treats `.md`, `.markdown` and `.mdx` files as notes.** They show up in the sidebar and search like any other note. In an MDX file you edit the source; its JSX components aren't rendered.
 - **Saves plain markdown in place.** Writer doesn't convert, rename or move your files, and keeps its settings and session in its own app data folder, not in your notes folder.
 - **Pasted images go next to the note.** Pasting an image into `note.md` saves it in a `note-assets` folder beside the note and inserts a standard markdown image link, so the image shows up in other apps too. Pasted images can be up to 5 MB.
 - **Picks up changes made elsewhere.** Files you create, rename, edit or delete outside Writer, in Obsidian, another editor or with `git pull`, show up in the sidebar, and open notes reload with the new content.
@@ -33,9 +38,13 @@ Large folders open quickly: the window shows the top level of the folder and you
 Choose **Writer → Install 'writer' Command Line Tool…** to add a `writer` command at `/usr/local/bin/writer`. macOS may ask for an administrator password. Then, in a terminal:
 
 ```sh
-writer .          # open the current folder
-writer ~/notes    # open a folder
-writer todo.md    # open one note
+writer .                # open the current folder
+writer ~/notes          # open a folder
+writer todo.md          # open one note
+writer a.md b.md        # open several notes in one window
+writer --add c.md       # add a note to the window you used last
+writer --name "Review" a.md b.md   # name the window's set of notes
+writer --add --name "Review" c.md  # add to the window named "Review"
 ```
 
 `writer --help` lists the options. The same menu item uninstalls the command.

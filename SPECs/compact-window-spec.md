@@ -1,5 +1,7 @@
 # Compact Window Spec
 
+> Superseded by [virtual-workspaces-spec.md](virtual-workspaces-spec.md): the compact window was removed.
+
 ## Summary
 
 When Writer is opened directly on a markdown file, the resulting window uses a compact chrome: no sidebar, no sidebar toggle, no tab strip, and a top file dropdown for navigating the parent workspace. The dropdown reuses the actual sidebar navigation sections: `Pinned`, `Recents`, and `Everything`.
